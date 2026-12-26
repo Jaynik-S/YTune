@@ -1,0 +1,7 @@
+/.tools/
+/target/
+*.pdb
+*.dpapi
+cookies*.txt
+.env
+
