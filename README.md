@@ -1,0 +1,64 @@
+# PearLite
+
+A Windows desktop client for YouTube Music. Rust draws the interface with Win32 and GDI. Windows MediaPlayer handles decoding, streaming and audio output. There is no browser runtime, ad filtering, video player, tray service or offline music store.
+
+## Run
+
+Launch `target\release\pearlite.exe` on a matching Windows system. The build in this workspace targets **Windows ARM64**. The executable can be moved on its own. Closing the window exits the app.
+
+- Open **Settings → Install yt-dlp** if the resolver is missing. **Update yt-dlp** installs the official build for your CPU after checking the release SHA-256. PearLite checks its own local data directory, the executable directory, then PATH. It leaves package-manager installations alone.
+- Keep [Deno](https://deno.com/) on PATH for [yt-dlp’s YouTube support](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Restart PearLite after changing PATH. No FFmpeg installation is required for playback.
+- Search and browse without signing in. YouTube may require sign-in even for public streams. A playlist that contains only videos can appear empty.
+
+## Sign in
+
+1. In Edge or Chrome, sign in to [YouTube Music](https://music.youtube.com/).
+2. Open Developer Tools → Network, reload, and select a request to `music.youtube.com/youtubei/v1/`. Copy just the **Cookie** request header value. In PearLite, open **Settings → Paste Cookie header**. Alternatively use **Import cookies.txt** with a UTF-8 Netscape export.
+3. Open Library to verify access. Use **Sign out** to delete the saved session. Reimport if YouTube expires it.
+
+Cookies grant account access. Keep the source export and clipboard private. PearLite filters Netscape files to YouTube domains and encrypts the saved session with current-user Windows DPAPI. Cookies go to the resolver through standard input. They are absent from the command line, settings and app logs. Only use a trusted resolver binary.
+
+## Listening
+
+- **Ctrl+K** focuses search. **Enter** submits it. Use **Alt+Left/Right** or the side mouse buttons to navigate.
+- **Space** toggles playback. **Left/Right** seeks five seconds. Drag the seek bar or click a timed lyric. Scroll the lyrics to look ahead. They resume following playback after a short delay.
+- Scroll over the volume control or press **Ctrl+Up/Down**. Settings supports 1–10% per step. Click the speaker to mute.
+- Click the track in the bottom bar for Now Playing. Use **…** on a song for queue actions, radio, ratings or playlist changes. Removal is available on playlist rows with an entry ID and requires edit access.
+- **Settings → Import theme** accepts JSON like [Mist](examples/mist.json). Select Graphite to restore the default. Reimporting the same name replaces that theme.
+
+## Local data and maintenance
+
+PearLite uses `%LOCALAPPDATA%\PearLiteNative`. Settings, window placement and imported themes live in `settings.json`. The encrypted session is `session.dpapi`. Compressed artwork is limited to 64 MiB on disk and decoded covers to 8 MiB in the app. The native file dialog runs in a temporary copy of the same process so Explorer extensions unload when it closes.
+
+| Module | Responsibility |
+| --- | --- |
+| [ui](src/ui/window.rs) | DPI-aware message loop, custom title bar, native edit field and drawing |
+| [app](src/app.rs) and [model](src/model.rs) | History, queue order, account state and asynchronous results |
+| [api](src/api/mod.rs) and [parse](src/api/parse.rs) | InnerTube routes and client version, independent renderer parsing and pagination |
+| [auth](src/auth.rs) | YouTube cookie import, authorization and DPAPI storage |
+| [resolver](src/resolver.rs) | Cancellable yt-dlp jobs, signed URL expiry, download verification |
+| [playback](src/playback.rs) and [audio](src/audio.rs) | Next-track prefetch, radio, Windows playback and media controls |
+| [art](src/art.rs) and [lyrics](src/lyrics.rs) | Async artwork cache, LRCLIB timing and plain lyrics |
+
+Stream URLs stay in memory for up to ten minutes and expire early. PearLite prefers high-bitrate direct audio when available and retries with AAC on a native playback failure. Prefetch covers the next URL. Network buffering can still leave a gap. The session caches lyrics for the last 40 songs. Opening Lyrics sends song metadata to [LRCLIB](https://lrclib.net/), with YouTube Music as fallback. Plain lyrics have no seek targets.
+
+## Build and test
+
+Use stable Rust on Windows with MSVC or a matching LLVM-MinGW linker. In this checkout, dot-source `. .\scripts\Use-LocalRust.ps1` to activate the ignored local toolchain in the current PowerShell session. No machine-wide configuration is changed.
+
+```powershell
+cargo check --locked
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked --release
+```
+
+The default tests use synthetic fixtures. The following opt-in checks request public metadata, test the updater in a temporary folder, or exercise native audio and an automatically closing test window. The last script needs FFmpeg for a generated 12-second test signal. Leave the test window on Lyrics.
+
+```powershell
+cargo test --locked --lib live_browse -- --ignored --nocapture
+cargo test --locked --lib update_install -- --ignored
+.\scripts\Test-Native.ps1
+```
+
+For real-account verification, check Library, an editable playlist, Premium playback, next-track transitions, physical media buttons, overlay artwork and a known timed song. Measure the client and the short-lived resolver and JavaScript processes separately. InnerTube is unofficial and server responses may change.
