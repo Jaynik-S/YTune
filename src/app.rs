@@ -1,0 +1,421 @@
+//! UI-thread state. Only owned values cross worker boundaries. Results carry
+//! generation numbers so navigation, skips and account changes invalidate old work.
+use crate::{
+    api::Api,
+    art::{Art, Loaded},
+    auth::Session,
+    config::{Repeat, Settings},
+    lyrics::Lyrics,
+    model::*,
+    playback::{Deck, PlayerEvent},
+    resolver,
+};
+use anyhow::{Context, Result};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+    thread,
+    time::Instant,
+};
+
+pub type SendEvent = Arc<dyn Fn(Event) + Send + Sync>;
+pub enum Event {
+    Page(u64, bool, Result<Page>),
+    Art(Loaded),
+    Player(PlayerEvent),
+    Words(u64, String, Result<Lyrics>),
+    Rated(u64, String, i8, Result<()>),
+    Edited(u64, bool, Result<()>),
+    Updated(Result<()>),
+}
+pub fn work(send: SendEvent, f: impl FnOnce() -> Event + Send + 'static) {
+    thread::spawn(move || send(f()));
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SongAction {
+    Next,
+    Append,
+    Radio,
+    Like,
+    Dislike,
+    Add,
+    Remove,
+}
+
+pub struct App {
+    pub dir: PathBuf,
+    pub cfg: Settings,
+    pub api: Api,
+    pub send: SendEvent,
+    pub art: Art,
+    pub history: History,
+    pub page: Page,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub scroll: i32,
+    pub carousel: HashMap<usize, usize>,
+    pub notice: Option<(Instant, String)>,
+    pub volume_hud: Option<Instant>,
+    pub add_song: Option<Item>,
+    pub updating: bool,
+    pub resolver_path: Option<PathBuf>,
+    pub deck: Deck,
+    pub lyrics: VecDeque<(String, Option<Lyrics>)>,
+    pub fetching: Option<String>,
+    pub ratings: HashMap<String, i8>,
+    pub epoch: u64,
+    request: u64,
+    cached: VecDeque<(Instant, View, Page)>,
+}
+
+impl App {
+    pub fn new(dir: PathBuf, cfg: Settings, send: SendEvent) -> Self {
+        let wake = send.clone();
+        let art = Art::new(dir.clone(), move |a| wake(Event::Art(a)));
+        let session = Session::load(&dir);
+        let mut app = Self {
+            resolver_path: resolver::locate(&dir),
+            cfg,
+            dir,
+            api: Api::new(None),
+            send,
+            art,
+            history: History::default(),
+            page: Page::default(),
+            loading: false,
+            error: None,
+            scroll: 0,
+            carousel: HashMap::new(),
+            notice: None,
+            volume_hud: None,
+            add_song: None,
+            updating: false,
+            deck: Deck::default(),
+            lyrics: VecDeque::new(),
+            fetching: None,
+            ratings: HashMap::new(),
+            epoch: 0,
+            request: 0,
+            cached: VecDeque::new(),
+        };
+        match session {
+            Ok(s) => app.api.session = s.map(Arc::new),
+            Err(_) => app.notify("Session could not be opened. Import cookies again."),
+        }
+        app.open_view();
+        app
+    }
+    pub fn save(&mut self) {
+        if self.cfg.save(&self.dir).is_err() {
+            self.notify("Could not save settings.")
+        }
+    }
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.notice = Some((Instant::now(), msg.into()))
+    }
+    pub fn signed_in(&self) -> bool {
+        self.api.session.is_some()
+    }
+    pub fn sign_in(&mut self, data: Option<&str>) -> Result<()> {
+        let session = if let Some(raw) = data {
+            let s = Session::parse(raw)?;
+            s.save(&self.dir)?;
+            Some(Arc::new(s))
+        } else {
+            Session::clear(&self.dir)?;
+            None
+        };
+        self.epoch += 1;
+        self.api = Api::new(session);
+        self.deck = Deck::default();
+        self.fetching = None;
+        self.lyrics.clear();
+        self.ratings.clear();
+        self.history = History::default();
+        self.cached.clear();
+        self.add_song = None;
+        self.open_view();
+        self.notify(if self.signed_in() {
+            "Cookies saved. Open Library to check access."
+        } else {
+            "Signed out"
+        });
+        Ok(())
+    }
+    pub fn visit(&mut self, v: View) {
+        self.add_song = None;
+        if self.history.current == v {
+            self.scroll = 0;
+            return;
+        }
+        self.history.visit(v);
+        self.open_view();
+    }
+    pub fn history(&mut self, forward: bool) {
+        self.add_song = None;
+        if self.history.go(forward) {
+            self.open_view()
+        }
+    }
+    fn open_view(&mut self) {
+        self.request += 1;
+        self.scroll = 0;
+        self.carousel.clear();
+        self.page = Page::default();
+        self.error = None;
+        self.loading = false;
+        let v = &self.history.current;
+        if v.remote() {
+            if matches!(v, View::Library(_)) && !self.signed_in() {
+                return;
+            }
+            if let Some((_, _, p)) = self
+                .cached
+                .iter()
+                .find(|(t, k, _)| k == v && t.elapsed().as_secs() < 180)
+            {
+                self.page = p.clone();
+            } else {
+                self.load(false)
+            }
+        } else if matches!(v, View::Queue | View::Playing) {
+            self.scroll = self.deck.queue.cursor.saturating_sub(1) as i32 * 55;
+        }
+        self.want_lyrics();
+    }
+    pub fn load(&mut self, more: bool) {
+        if self.loading {
+            return;
+        }
+        self.request += 1;
+        let n = self.request;
+        let view = self.history.current.clone();
+        if !view.remote() {
+            return;
+        }
+        let token = if more {
+            self.page.continuation.clone()
+        } else {
+            self.page = Page::default();
+            self.scroll = 0;
+            self.carousel.clear();
+            None
+        };
+        self.loading = true;
+        self.error = None;
+        let api = self.api.clone();
+        work(self.send.clone(), move || {
+            Event::Page(n, more, api.browse(&view, token.as_deref()))
+        });
+    }
+    pub fn row(&self, index: usize) -> Option<&Item> {
+        self.page.items().nth(index)
+    }
+    pub fn click(&mut self, index: usize) -> Result<()> {
+        let Some(item) = self.row(index).cloned() else {
+            return Ok(());
+        };
+        if let Some(song) = self.add_song.clone() {
+            if item.kind == Kind::Playlist {
+                self.edit(&item.id, &song, None);
+                self.history(false);
+            }
+        } else if item.song() {
+            let at = self.page.items().take(index).filter(|i| i.song()).count();
+            let tracks = self.page.items().filter(|i| i.song()).cloned().collect();
+            self.start(tracks, at)?;
+        } else {
+            self.visit(View::Detail(item))
+        }
+        Ok(())
+    }
+    fn edit(&mut self, playlist: &str, song: &Item, set_id: Option<String>) {
+        let (api, epoch, pl, id) = (
+            self.api.clone(),
+            self.epoch,
+            playlist.to_owned(),
+            song.id.clone(),
+        );
+        work(self.send.clone(), move || {
+            Event::Edited(
+                epoch,
+                set_id.is_some(),
+                api.edit(&pl, &id, set_id.as_deref()),
+            )
+        });
+    }
+    pub fn rating(&self, s: &Item) -> i8 {
+        self.ratings.get(&s.id).copied().unwrap_or(s.rating)
+    }
+    pub fn song_action(&mut self, song: Item, action: SongAction) -> Result<()> {
+        use SongAction::*;
+        match action {
+            Next | Append => {
+                if self.deck.queue.current().is_none() {
+                    self.start(vec![song], 0)?
+                } else {
+                    self.deck.queue.add(song, action == Next);
+                    self.prefetch();
+                    self.notify("Added to queue")
+                }
+            }
+            Radio => {
+                self.start(vec![song], 0)?;
+                self.request_radio(true);
+            }
+            _ if !self.signed_in() => {
+                self.visit(View::Settings);
+                self.notify("Import cookies to use your account.")
+            }
+            Like | Dislike => {
+                let value = if action == Like { 1 } else { -1 };
+                let value = if self.rating(&song) == value {
+                    0
+                } else {
+                    value
+                };
+                let (api, epoch) = (self.api.clone(), self.epoch);
+                work(self.send.clone(), move || {
+                    let res = api.rate(&song.id, value);
+                    Event::Rated(epoch, song.id, value, res)
+                })
+            }
+            Add => {
+                self.history.visit(View::Library(Kind::Playlist));
+                self.open_view();
+                self.add_song = Some(song);
+            }
+            Remove => {
+                let View::Detail(pl) = &self.history.current else {
+                    return Ok(());
+                };
+                let pl = pl.id.clone();
+                let set = song
+                    .set_id
+                    .clone()
+                    .context("No playlist entry ID for this track.")?;
+                self.edit(&pl, &song, Some(set));
+            }
+        }
+        Ok(())
+    }
+    pub fn words(&self) -> Option<&Option<Lyrics>> {
+        let id = &self.deck.queue.current()?.id;
+        self.lyrics
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, v)| v)
+    }
+    pub fn want_lyrics(&mut self) {
+        if !matches!(self.history.current, View::Lyrics) || self.words().is_some() {
+            return;
+        }
+        let Some(mut song) = self.deck.queue.current().cloned() else {
+            return;
+        };
+        if self.fetching.as_ref() == Some(&song.id) {
+            return;
+        }
+        if song.seconds == 0 {
+            song.seconds = (self.deck.duration() / 1000) as u32
+        }
+        self.fetching = Some(song.id.clone());
+        let (api, epoch) = (self.api.clone(), self.epoch);
+        work(self.send.clone(), move || {
+            let l = api.lyrics(&song);
+            Event::Words(epoch, song.id, l)
+        })
+    }
+    pub fn update(&mut self) {
+        if self.updating {
+            return;
+        }
+        self.updating = true;
+        let dir = self.dir.clone();
+        work(self.send.clone(), move || {
+            Event::Updated(resolver::update(&dir))
+        })
+    }
+    pub fn repeat(&mut self) {
+        self.cfg.repeat = match self.cfg.repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        self.save();
+        self.prefetch()
+    }
+    pub fn event(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Art(loaded) => self.art.received(loaded),
+            Event::Player(p) => self.player_event(p)?,
+            Event::Page(n, more, result) if n == self.request => {
+                self.loading = false;
+                match result {
+                    Err(e) => self.error = Some(e.to_string()),
+                    Ok(mut page) => {
+                        if !more {
+                            self.page = page
+                        } else {
+                            if self.page.continuation == page.continuation {
+                                page.continuation = None
+                            }
+                            self.page.continuation = page.continuation;
+                            self.page.shelves.append(&mut page.shelves);
+                        }
+                        let key = self.history.current.clone();
+                        self.cached.retain(|(_, v, _)| *v != key);
+                        if self.page.items().count() < 500 {
+                            self.cached
+                                .push_front((Instant::now(), key, self.page.clone()));
+                            self.cached.truncate(6)
+                        }
+                    }
+                }
+            }
+            Event::Words(epoch, id, res) if epoch == self.epoch => {
+                if self.fetching.as_ref() == Some(&id) {
+                    self.fetching = None
+                }
+                self.lyrics.retain(|(k, _)| *k != id);
+                self.lyrics.push_front((id, res.ok()));
+                self.lyrics.truncate(40);
+            }
+            Event::Rated(epoch, id, value, res) if epoch == self.epoch => {
+                res?;
+                self.ratings.insert(id, value);
+                self.cached.clear();
+                self.notify(match value {
+                    1 => "Liked song",
+                    -1 => "Disliked song",
+                    _ => "Rating removed",
+                });
+                if matches!(self.history.current, View::Library(Kind::Song)) {
+                    self.load(false)
+                }
+            }
+            Event::Edited(epoch, removed, res) if epoch == self.epoch => {
+                res?;
+                self.cached.clear();
+                self.notify(if removed {
+                    "Removed from playlist"
+                } else {
+                    "Added to playlist"
+                });
+                if matches!(self.history.current, View::Detail(_) | View::Library(_)) {
+                    self.load(false)
+                }
+            }
+            Event::Updated(res) => {
+                self.updating = false;
+                res.context("Update failed. Check your connection or install yt-dlp on PATH.")?;
+                self.resolver_path = resolver::locate(&self.dir);
+                self.notify("yt-dlp updated and verified")
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
