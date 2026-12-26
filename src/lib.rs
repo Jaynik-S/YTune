@@ -1,5 +1,6 @@
 #![cfg(windows)]
 pub mod api;
+pub mod art;
 pub mod audio;
 pub mod auth;
 pub mod config;
