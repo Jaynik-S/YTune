@@ -19,6 +19,9 @@ const CLASS: *const u16 = w!("PearLiteNative.Window.1");
 pub fn run() -> Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if let Some(theme) = picker::mode() {
+            return picker::show(FindWindowW(CLASS, null()), theme);
+        }
         let mutex = CreateMutexW(null(), 0, w!("Local\\PearLiteNative.Instance.1"));
         ensure!(!mutex.is_null(), "Could not initialize PearLite.");
         if GetLastError() == ERROR_ALREADY_EXISTS {

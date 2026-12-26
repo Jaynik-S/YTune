@@ -1,4 +1,5 @@
 mod draw;
+mod picker;
 mod render;
 mod window;
 pub use window::run;
@@ -301,34 +302,6 @@ impl Host {
         };
         self.app.visit(View::Search(q, kind));
     }
-    fn pick(&self, theme: bool) -> Result<Option<Vec<u8>>> {
-        let mut path = vec![0u16; 32768];
-        let filter = wide(if theme {
-            "PearLite theme\0*.json\0All files\0*.*\0"
-        } else {
-            "Netscape cookies\0*.txt\0All files\0*.*\0"
-        });
-        let mut dialog = OPENFILENAMEW {
-            lStructSize: size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: self.hwnd,
-            lpstrFilter: filter.as_ptr(),
-            lpstrFile: path.as_mut_ptr(),
-            nMaxFile: path.len() as u32,
-            Flags: OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT,
-            ..Default::default()
-        };
-        if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
-            return Ok(None);
-        }
-        let path = PathBuf::from(OsString::from_wide(
-            &path[..path.iter().position(|&x| x == 0).unwrap_or(path.len())],
-        ));
-        ensure!(
-            fs::metadata(&path)?.len() < 4 * 1024 * 1024,
-            "File too large."
-        );
-        Ok(Some(fs::read(path)?))
-    }
     fn clipboard(&self) -> Result<String> {
         unsafe {
             ensure!(OpenClipboard(self.hwnd) != 0, "Clipboard busy. Try again.");
@@ -457,25 +430,21 @@ impl Host {
                 self.app.cfg.volume_step = (self.app.cfg.volume_step as i32 + n).clamp(1, 10) as u8;
                 self.app.save()
             }
-            Cookies => {
-                if let Some(data) = self.pick(false)? {
-                    self.app.sign_in(Some(
-                        std::str::from_utf8(&data).context("Use a UTF-8 cookies.txt file.")?,
-                    ))?
-                }
+            Cookies | Import if !self.app.importing => {
+                self.app.importing = true;
+                let theme = act == Import;
+                let epoch = self.app.epoch;
+                crate::app::work(self.app.send.clone(), move || {
+                    Event::Import(epoch, theme, picker::read(theme))
+                });
             }
+            Cookies | Import => (),
             Paste => {
                 let header = self.clipboard()?;
                 self.app.sign_in(Some(&header))?
             }
             SignOut => self.app.sign_in(None)?,
             Update => self.app.update(),
-            Import => {
-                if let Some(data) = self.pick(true)? {
-                    self.app.cfg.import(&data)?;
-                    self.app.save()
-                }
-            }
             Theme(i) => {
                 self.app.cfg.theme = i
                     .and_then(|i| self.app.cfg.themes.get(i))

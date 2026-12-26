@@ -28,6 +28,7 @@ pub enum Event {
     Rated(u64, String, i8, Result<()>),
     Edited(u64, bool, Result<()>),
     Updated(Result<()>),
+    Import(u64, bool, Result<Option<Vec<u8>>>),
 }
 pub fn work(send: SendEvent, f: impl FnOnce() -> Event + Send + 'static) {
     thread::spawn(move || send(f()));
@@ -60,6 +61,7 @@ pub struct App {
     pub volume_hud: Option<Instant>,
     pub add_song: Option<Item>,
     pub updating: bool,
+    pub importing: bool,
     pub resolver_path: Option<PathBuf>,
     pub deck: Deck,
     pub lyrics: VecDeque<(String, Option<Lyrics>)>,
@@ -92,6 +94,7 @@ impl App {
             volume_hud: None,
             add_song: None,
             updating: false,
+            importing: false,
             deck: Deck::default(),
             lyrics: VecDeque::new(),
             fetching: None,
@@ -406,6 +409,21 @@ impl App {
                 });
                 if matches!(self.history.current, View::Detail(_) | View::Library(_)) {
                     self.load(false)
+                }
+            }
+            Event::Import(epoch, theme, result) => {
+                self.importing = false;
+                if epoch == self.epoch
+                    && let Some(data) = result?
+                {
+                    if theme {
+                        self.cfg.import(&data)?;
+                        self.save();
+                    } else {
+                        let header =
+                            std::str::from_utf8(&data).context("Use a UTF-8 cookies.txt file.")?;
+                        self.sign_in(Some(header))?;
+                    }
                 }
             }
             Event::Updated(res) => {
