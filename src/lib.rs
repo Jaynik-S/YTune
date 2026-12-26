@@ -10,3 +10,4 @@ pub mod model;
 pub mod net;
 mod playback;
 pub mod resolver;
+pub mod ui;

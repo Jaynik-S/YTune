@@ -1,0 +1,1228 @@
+use super::draw::*;
+use crate::{
+    app::{App, SongAction},
+    config::Repeat,
+    model::*,
+};
+use std::ops::Deref;
+use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
+
+pub const TOP: i32 = 58;
+pub const BAR: i32 = 92;
+pub const CURRENT: usize = usize::MAX;
+pub const HOME: u16 = 0xe80f;
+const SEARCH: u16 = 0xe721;
+const MUSIC: u16 = 0xec4f;
+const LYRICS: u16 = 0xe8bd;
+const QUEUE: u16 = 0xe8fd;
+const HEART: u16 = 0xeb51;
+const PLAY: u16 = 0xe768;
+const MORE: u16 = 0xe712;
+
+pub fn rail(w: i32) -> i32 {
+    if w < 960 { 68 } else { 184 }
+}
+pub fn search(w: i32) -> R {
+    let x = rail(w) + 94;
+    R(x, 12, (w - x - 260).clamp(192, 440), 34)
+}
+pub fn volume_area(w: i32, h: i32) -> R {
+    R(w - 178, h - BAR + 17, 166, 58)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Go(View),
+    Back,
+    Forward,
+    Min,
+    Max,
+    Close,
+    Focus,
+    Clear,
+    Reload,
+    LoadMore,
+    Row(usize),
+    Menu(usize),
+    Slide(usize, usize),
+    Toggle,
+    Next,
+    Prev,
+    Shuffle,
+    Repeat,
+    Seek,
+    Volume,
+    Mute,
+    Autoplay,
+    Queue(usize),
+    Drop(usize),
+    Rate(i8),
+    Radio,
+    Jump(u64),
+    Song(SongAction),
+    Dismiss,
+    Step(i32),
+    Cookies,
+    Paste,
+    SignOut,
+    Update,
+    Import,
+    Theme(Option<usize>),
+    Delete(usize),
+    Scroll,
+}
+pub type Menu = (i32, i32, Item, bool);
+#[derive(Clone)]
+pub struct Hit {
+    pub r: R,
+    pub act: Act,
+    pub tip: &'static str,
+}
+pub struct Frame<'a> {
+    pub b: &'a Buffer,
+    pub p: Palette,
+    pub w: i32,
+    pub h: i32,
+    pub mouse: (i32, i32),
+    pub hits: Vec<Hit>,
+    pub max_scroll: i32,
+    pub bounds: Option<R>,
+    pub icon: HICON,
+    pub maximized: bool,
+    pub editing: bool,
+    pub seek_preview: Option<f64>,
+    pub lyric_offset: i32,
+}
+impl Deref for Frame<'_> {
+    type Target = Buffer;
+    fn deref(&self) -> &Buffer {
+        self.b
+    }
+}
+impl Frame<'_> {
+    pub fn hit(&mut self, mut r: R, act: Act, tip: &'static str) -> bool {
+        if let Some(b) = self.bounds {
+            let y = r.1.max(b.1);
+            r.3 = (r.1 + r.3).min(b.1 + b.3) - y;
+            r.1 = y;
+        }
+        if r.3 <= 0 {
+            return false;
+        }
+        self.hits.push(Hit { r, act, tip });
+        r.has(self.mouse)
+    }
+    fn button(&mut self, r: R, glyph: u16, s: i32, act: Act, tip: &'static str, on: bool) {
+        let over = self.hit(r, act, tip);
+        if over {
+            self.rounded(r.inset(1), 5, self.p.hover)
+        }
+        self.icon(
+            r,
+            glyph,
+            s,
+            if on {
+                self.p.accent
+            } else if over {
+                self.p.text
+            } else {
+                self.p.soft
+            },
+        );
+    }
+    fn action(&mut self, r: R, label: &str, a: Act, primary: bool) {
+        let over = self.hit(r, a, "");
+        let p = self.p;
+        let bg = if primary {
+            if over {
+                mix(p.accent, p.text, 14)
+            } else {
+                p.accent
+            }
+        } else if over {
+            mix(p.bg, p.text, 15)
+        } else {
+            p.hover
+        };
+        self.rounded(r, 5, bg);
+        self.center(r, label, 13, if primary { p.ink } else { p.text });
+    }
+    fn cover(&self, app: &mut App, r: R, src: &str) {
+        if let Some(bitmap) = app.art.get(src, r.2 > 190) {
+            self.bitmap(r, bitmap)
+        } else {
+            self.rounded(r, 4, self.p.hover);
+            self.icon(
+                r,
+                MUSIC,
+                (r.2 / 3).clamp(14, 58),
+                mix(self.p.bg, self.p.text, 34),
+            )
+        }
+    }
+    fn nav(&mut self, y: i32, label: &'static str, glyph: u16, view: View, on: bool) {
+        let w = rail(self.w);
+        let r = R(12, y, w - 24, 38);
+        let over = self.hit(r, Act::Go(view), if w < 90 { label } else { "" });
+        let p = self.p;
+        if on || over {
+            self.rounded(
+                r,
+                5,
+                if on {
+                    mix(p.rail, p.accent, 10)
+                } else {
+                    p.hover
+                },
+            )
+        }
+        let c = if on {
+            p.accent
+        } else if over {
+            p.text
+        } else {
+            mix(p.bg, p.text, 77)
+        };
+        self.icon(R(13, y, 42, 38), glyph, 17, c);
+        if w > 90 {
+            self.label(R(56, y, w - 74, 38), label, 14, c)
+        }
+    }
+    fn chrome(&mut self, a: &App) {
+        let (w, h, s, p) = (self.w, self.h, rail(self.w), self.p);
+        let v = &a.history.current;
+        self.fill(R(0, 0, s, h - BAR), p.rail);
+        self.fill(R(s - 1, 0, 1, h - BAR), p.line);
+        self.fill(R(s, TOP - 1, w - s, 1), p.line);
+        let size = px(32, self.dpi);
+        unsafe {
+            DrawIconEx(
+                self.dc,
+                px(18, self.dpi),
+                px(12, self.dpi),
+                self.icon,
+                size,
+                size,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+        }
+        if s > 90 {
+            self.label(R(56, 0, 124, TOP), "PearLite", 19, p.text)
+        }
+        for (x, enabled, ch, act, tip) in [
+            (s + 16, a.history.can_back(), 0xe76b, Act::Back, "Back"),
+            (
+                s + 48,
+                a.history.can_forward(),
+                0xe76c,
+                Act::Forward,
+                "Forward",
+            ),
+        ] {
+            let r = R(x, 13, 32, 32);
+            if enabled {
+                self.button(r, ch, 15, act, tip, false)
+            } else {
+                self.icon(r, ch, 14, mix(p.bg, p.text, 24))
+            }
+        }
+        let r = search(w);
+        self.rounded(r, 6, p.field);
+        self.icon(R(r.0 + 2, r.1, 34, r.3), SEARCH, 14, p.soft);
+        self.hit(r, Act::Focus, "");
+        if !self.editing {
+            if let View::Search(q, _) = v
+                && !q.is_empty()
+            {
+                self.text(R(r.0 + 36, r.1, r.2 - 70, r.3), q, 14, p.text);
+                self.button(
+                    R(r.0 + r.2 - 31, r.1 + 2, 29, 30),
+                    0xe711,
+                    11,
+                    Act::Clear,
+                    "Clear search",
+                    false,
+                )
+            } else {
+                self.text(R(r.0 + 36, r.1, r.2 - 93, r.3), "Search music", 14, p.soft);
+                self.right(R(r.0 + r.2 - 65, r.1, 52, r.3), "Ctrl K", 12, p.soft);
+            }
+        }
+        if !a.signed_in() {
+            let sign = R(w - 226, 12, 72, 34);
+            let over = self.hit(sign, Act::Go(View::Settings), "");
+            self.center(sign, "Sign in", 13, if over { p.text } else { p.accent });
+        } else {
+            self.button(
+                R(w - 200, 12, 34, 34),
+                0xe77b,
+                16,
+                Act::Go(View::Settings),
+                "Account",
+                false,
+            )
+        }
+        for (i, g, act) in [
+            (3, 0xe921, Act::Min),
+            (2, if self.maximized { 0xe923 } else { 0xe922 }, Act::Max),
+            (1, 0xe8bb, Act::Close),
+        ] {
+            let r = R(w - i * 46, 0, 46, TOP - 1);
+            let over = self.hit(r, act, "");
+            if over {
+                self.fill(r, if i == 1 { 0xc42b40 } else { p.hover })
+            }
+            self.icon(r, g, 11, if i == 1 && over { 0xffffff } else { p.text })
+        }
+        self.nav(78, "Home", HOME, View::Home, matches!(v, View::Home));
+        self.nav(
+            120,
+            "Explore",
+            0xe774,
+            View::Explore,
+            matches!(v, View::Explore),
+        );
+        self.nav(
+            162,
+            "Search",
+            SEARCH,
+            View::Search(String::new(), None),
+            matches!(v, View::Search(..)),
+        );
+        self.nav(
+            204,
+            "Library",
+            0xe8f1,
+            View::Library(Kind::Playlist),
+            matches!(v, View::Library(_)),
+        );
+        self.fill(R(20, 262, s - 40, 1), p.line);
+        self.nav(
+            282,
+            "Now playing",
+            MUSIC,
+            View::Playing,
+            matches!(v, View::Playing),
+        );
+        self.nav(324, "Queue", QUEUE, View::Queue, matches!(v, View::Queue));
+        self.nav(
+            366,
+            "Lyrics",
+            LYRICS,
+            View::Lyrics,
+            matches!(v, View::Lyrics),
+        );
+        self.nav(
+            h - BAR - 56,
+            "Settings",
+            0xe713,
+            View::Settings,
+            matches!(v, View::Settings),
+        );
+    }
+    fn player(&mut self, a: &mut App) {
+        let (w, y, p) = (self.w, self.h - BAR, self.p);
+        self.fill(R(0, y, w, BAR), p.surface);
+        self.fill(R(0, y, w, 1), p.line);
+        let mid = w / 2;
+        let span = (w / 3).min(492);
+        let left = mid - span / 2;
+        let info = R(16, y + 14, left - 65, 64);
+        let playing = a.deck.playing;
+        if let Some(s) = a.deck.queue.current().cloned() {
+            self.cover(a, R(20, y + 18, 56, 56), &s.art);
+            self.hit(info, Act::Go(View::Playing), "Now playing");
+            self.label(R(88, y + 21, left - 145, 25), &s.title, 14, p.text);
+            self.text(
+                R(88, y + 45, left - 145, 22),
+                if a.deck.loading {
+                    "Opening audio…"
+                } else {
+                    &s.subtitle
+                },
+                13,
+                p.soft,
+            );
+            let rating = a.rating(&s);
+            self.button(
+                R(left - 47, y + 29, 34, 34),
+                if rating == 1 { 0xeb52 } else { HEART },
+                17,
+                Act::Rate(1),
+                "Like",
+                rating == 1,
+            )
+        } else {
+            self.rounded(R(20, y + 18, 56, 56), 4, p.hover);
+            self.icon(R(20, y + 18, 56, 56), MUSIC, 22, p.soft);
+            self.label(R(88, y + 22, left - 96, 24), "Nothing playing", 14, p.text);
+            self.text(R(88, y + 46, left - 96, 21), "Choose a song", 13, p.soft);
+        }
+        self.button(
+            R(mid - 114, y + 11, 34, 34),
+            0xe8b1,
+            16,
+            Act::Shuffle,
+            "Shuffle",
+            a.cfg.shuffle,
+        );
+        self.button(
+            R(mid - 69, y + 10, 36, 36),
+            0xe892,
+            17,
+            Act::Prev,
+            "Previous",
+            false,
+        );
+        self.button(
+            R(mid + 33, y + 10, 36, 36),
+            0xe893,
+            17,
+            Act::Next,
+            "Next",
+            false,
+        );
+        self.button(
+            R(mid + 80, y + 11, 34, 34),
+            if a.cfg.repeat == Repeat::One {
+                0xe8ed
+            } else {
+                0xe8ee
+            },
+            16,
+            Act::Repeat,
+            match a.cfg.repeat {
+                Repeat::Off => "Repeat off",
+                Repeat::All => "Repeat all",
+                Repeat::One => "Repeat one",
+            },
+            a.cfg.repeat != Repeat::Off,
+        );
+        let r = R(mid - 19, y + 9, 38, 38);
+        let over = self.hit(r, Act::Toggle, if playing { "Pause" } else { "Play" });
+        self.rounded(r, 19, if over { p.accent } else { p.text });
+        self.icon(
+            R(r.0 + if playing { 0 } else { 1 }, r.1, 38, 38),
+            if playing { 0xe769 } else { PLAY },
+            16,
+            p.ink,
+        );
+        let duration = a.deck.duration();
+        let frac = self
+            .seek_preview
+            .unwrap_or_else(|| a.deck.position() as f64 / duration.max(1) as f64)
+            .clamp(0., 1.);
+        self.text(
+            R(left, y + 53, 48, 22),
+            &clock((frac * duration as f64 / 1000.) as u32),
+            12,
+            p.soft,
+        );
+        self.right(
+            R(left + span - 48, y + 53, 48, 22),
+            &clock((duration / 1000) as u32),
+            12,
+            p.soft,
+        );
+        self.slider(R(left + 44, y + 54, span - 88, 20), frac, Act::Seek, false);
+        if w >= 940 {
+            self.button(
+                R(w - 258, y + 29, 34, 34),
+                LYRICS,
+                17,
+                Act::Go(View::Lyrics),
+                "Lyrics",
+                matches!(a.history.current, View::Lyrics),
+            );
+            self.button(
+                R(w - 220, y + 29, 34, 34),
+                QUEUE,
+                17,
+                Act::Go(View::Queue),
+                "Queue",
+                matches!(a.history.current, View::Queue | View::Playing),
+            );
+        }
+        let vol = a.cfg.volume;
+        self.button(
+            R(w - 178, y + 29, 34, 34),
+            if vol == 0 { 0xe74f } else { 0xe767 },
+            17,
+            Act::Mute,
+            "Mute",
+            false,
+        );
+        self.slider(
+            R(w - 138, y + 36, 77, 20),
+            vol as f64 / 100.,
+            Act::Volume,
+            true,
+        );
+        self.right(R(w - 60, y + 33, 43, 26), &format!("{vol}%"), 12, p.soft);
+        if a.volume_hud.is_some() {
+            self.rounded(R(w - 139, y - 43, 78, 32), 5, p.text);
+            self.center(R(w - 139, y - 43, 78, 32), &format!("{vol}%"), 14, p.bg);
+        }
+    }
+    fn slider(&mut self, r: R, frac: f64, a: Act, volume: bool) {
+        let active = self.hit(r, a, "");
+        let p = self.p;
+        let x = (r.2 as f64 * frac).round() as i32;
+        self.rounded(R(r.0, r.1 + 8, r.2, 4), 2, mix(p.surface, p.text, 20));
+        let color = if active || !volume { p.accent } else { p.text };
+        if x > 0 {
+            self.rounded(R(r.0, r.1 + 8, x, 4), 2, color)
+        }
+        if active || self.seek_preview.is_some() && !volume {
+            self.rounded(R(r.0 + x - 5, r.1 + 5, 10, 10), 5, color)
+        }
+    }
+    fn tabs(&mut self, mut x: i32, y: i32, choices: &[(&str, View)], active: &View) {
+        let p = self.p;
+        for (label, view) in choices {
+            let width = label.chars().count() as i32 * 7 + 12;
+            let on = view == active;
+            let over = self.hit(R(x - 3, y, width + 6, 36), Act::Go(view.clone()), "");
+            self.label(
+                R(x, y, width, 34),
+                label,
+                14,
+                if on {
+                    p.accent
+                } else if over {
+                    p.text
+                } else {
+                    p.soft
+                },
+            );
+            if on {
+                self.fill(R(x, y + 34, width - 7, 2), p.accent)
+            }
+            x += width + 17;
+        }
+    }
+    fn empty(&mut self, y: i32, title: &str, note: &str, button: Option<(&str, Act)>) {
+        let x = rail(self.w);
+        let w = self.w - x;
+        let p = self.p;
+        self.center(R(x + 20, y, w - 40, 36), title, 19, p.text);
+        self.center(R(x + 25, y + 38, w - 50, 27), note, 14, p.soft);
+        if let Some((label, act)) = button {
+            self.action(R(x + (w - 144) / 2, y + 84, 144, 34), label, act, true)
+        }
+    }
+    fn tile(&mut self, a: &mut App, r: R, index: usize, s: &Item) {
+        let p = self.p;
+        let over = self.hit(r, Act::Row(index), "");
+        let R(x, y, w, _) = r;
+        self.cover(a, R(x, y, w, w), &s.art);
+        if over && s.song() {
+            self.rounded(R(x + w - 44, y + w - 44, 34, 34), 17, p.accent);
+            self.icon(R(x + w - 43, y + w - 44, 34, 34), PLAY, 15, p.ink)
+        }
+        self.label(
+            R(x, y + w + 9, w, 21),
+            &s.title,
+            14,
+            if over { p.accent } else { p.text },
+        );
+        self.text(R(x, y + w + 31, w, 19), &s.subtitle, 13, p.soft)
+    }
+    fn track(&mut self, a: &mut App, r: R, i: usize, s: &Item, queue: bool) {
+        let p = self.p;
+        let R(x, y, w, h) = r;
+        let current = if queue {
+            i == a.deck.queue.cursor
+        } else {
+            a.deck.queue.current().is_some_and(|v| v.id == s.id)
+        };
+        let over = self.hit(r, if queue { Act::Queue(i) } else { Act::Row(i) }, "");
+        if over || current {
+            self.rounded(
+                r,
+                4,
+                if over {
+                    p.hover
+                } else {
+                    mix(p.bg, p.accent, 7)
+                },
+            )
+        }
+        if over && s.song() {
+            self.icon(R(x + 7, y, 40, h), PLAY, 17, p.accent)
+        } else {
+            self.cover(a, R(x + 7, y + (h - 40) / 2, 40, 40), &s.art)
+        }
+        let desc = if !queue && w > 660 && s.song() {
+            w / 2 - 62
+        } else {
+            w - 168
+        };
+        self.label(
+            R(x + 60, y + 6, desc, 22),
+            &s.title,
+            14,
+            if current || over { p.accent } else { p.text },
+        );
+        self.text(R(x + 60, y + 28, desc, 19), &s.subtitle, 12, p.soft);
+        if s.song() {
+            if !queue && w > 660 {
+                self.text(R(x + w / 2 + 12, y, w / 2 - 170, h), &s.album, 13, p.soft)
+            }
+            if s.seconds > 0 {
+                self.right(R(x + w - 103, y, 53, h), &clock(s.seconds), 12, p.soft)
+            }
+            if queue && !current {
+                self.button(
+                    R(x + w - 39, y + 11, 33, 33),
+                    0xe711,
+                    12,
+                    Act::Drop(i),
+                    "Remove from queue",
+                    false,
+                )
+            } else {
+                self.button(
+                    R(x + w - 39, y + 11, 33, 33),
+                    MORE,
+                    16,
+                    Act::Menu(if queue { CURRENT } else { i }),
+                    "Song options",
+                    false,
+                )
+            }
+        } else {
+            self.icon(R(x + w - 43, y, 36, h), 0xe76c, 12, p.soft)
+        }
+    }
+
+    fn browse(&mut self, a: &mut App) -> i32 {
+        let (x, p) = (rail(self.w) + 32, self.p);
+        let w = self.w - x - 32;
+        let v = a.history.current.clone();
+        let mut y = TOP + 24 - a.scroll;
+        let heading = match &v {
+            View::Search(..) => "Search",
+            View::Library(Kind::Collection) => "Recently played",
+            View::Library(_) => {
+                if a.add_song.is_some() {
+                    "Add to playlist"
+                } else {
+                    "Library"
+                }
+            }
+            View::Detail(item) => &item.title,
+            View::Explore => "Explore",
+            _ => "Home",
+        };
+        let mut offset = 0;
+        if let View::Detail(item) = &v
+            && !item.art.is_empty()
+        {
+            if y + 98 >= TOP {
+                self.cover(a, R(x, y, 94, 94), &item.art)
+            }
+            offset = 114;
+            self.text(
+                R(x + offset, y + 52, w - offset - 52, 25),
+                &item.subtitle,
+                14,
+                p.soft,
+            );
+            y += 10;
+        }
+        self.label(R(x + offset, y, w - offset - 56, 43), heading, 29, p.text);
+        if v.remote() && !a.loading {
+            self.button(
+                R(x + w - 34, y + 5, 34, 34),
+                0xe72c,
+                15,
+                Act::Reload,
+                "Refresh",
+                false,
+            )
+        }
+        y += if offset > 0 { 109 } else { 53 };
+        if let Some(song) = &a.add_song {
+            self.text(R(x, y, w - 96, 34), &song.title, 14, p.soft);
+            self.action(R(x + w - 87, y, 86, 32), "Cancel", Act::Back, false);
+            y += 52;
+        } else if let View::Library(_) = v {
+            self.tabs(
+                x,
+                y,
+                &[
+                    ("Liked songs", View::Library(Kind::Song)),
+                    ("Playlists", View::Library(Kind::Playlist)),
+                    ("Albums", View::Library(Kind::Album)),
+                    ("Artists", View::Library(Kind::Artist)),
+                    ("History", View::Library(Kind::Collection)),
+                ],
+                &v,
+            );
+            y += 56;
+            if !a.signed_in() {
+                self.empty(
+                    y + 52,
+                    "Your music library",
+                    "Import your YouTube Music cookies to see your saved music.",
+                    Some(("Open settings", Act::Go(View::Settings))),
+                );
+                return 0;
+            }
+        } else if let View::Search(q, _) = &v {
+            let choices = [
+                ("All", None),
+                ("Songs", Some(Kind::Song)),
+                ("Albums", Some(Kind::Album)),
+                ("Artists", Some(Kind::Artist)),
+                ("Playlists", Some(Kind::Playlist)),
+            ]
+            .map(|(name, k)| (name, View::Search(q.clone(), k)));
+            self.tabs(x, y, &choices, &v);
+            y += 56;
+            if q.is_empty() {
+                self.empty(
+                    y + 58,
+                    "Find music",
+                    "Search for a song, album, artist or playlist.",
+                    Some(("Start typing", Act::Focus)),
+                );
+                return 0;
+            }
+        } else if let View::Detail(_) = v
+            && let Some(i) = a.page.items().position(Item::song)
+        {
+            self.action(R(x, y, 110, 34), "Play all", Act::Row(i), true);
+            self.text(
+                R(x + 129, y, w - 130, 34),
+                &format!("{} songs", a.page.items().filter(|s| s.song()).count()),
+                13,
+                p.soft,
+            );
+            y += 50;
+        }
+        let cols = ((w + 18) / 166).clamp(3, 9) as usize;
+        let size = (w - 16 * (cols as i32 - 1)) / cols as i32;
+        let mut base = 0;
+        for group in 0..a.page.shelves.len() {
+            let shelf = &a.page.shelves[group];
+            let n = shelf.items.len();
+            let cards = !shelf.items.iter().any(|s| s.kind == Kind::Collection)
+                && shelf.items.iter().all(|s| !s.art.is_empty())
+                && (shelf.items.iter().all(|s| !s.song()) || matches!(v, View::Home))
+                && !matches!(v, View::Search(..))
+                && a.add_song.is_none();
+            let sliding = cards
+                && (matches!(
+                    v,
+                    View::Home
+                        | View::Explore
+                        | View::Detail(Item {
+                            kind: Kind::Artist,
+                            ..
+                        })
+                ) && n > cols);
+            let first = if sliding {
+                a.carousel.get(&group).copied().unwrap_or(0).min(n - cols)
+            } else {
+                0
+            };
+            if !shelf.title.is_empty() || sliding {
+                self.label(R(x, y, w - 100, 32), &shelf.title, 19, p.text);
+                if sliding {
+                    for (idx, g, target) in [
+                        (0, 0xe76b, first.saturating_sub(cols)),
+                        (1, 0xe76c, (first + cols).min(n - cols)),
+                    ] {
+                        let r = R(x + w - 66 + idx * 34, y, 30, 30);
+                        if target != first {
+                            self.button(r, g, 13, Act::Slide(group, target), "", false)
+                        } else {
+                            self.icon(r, g, 13, p.line)
+                        }
+                    }
+                }
+                y += 45;
+            }
+            if cards {
+                let count = if sliding { cols } else { n };
+                for j in 0..count {
+                    let row = j / cols;
+                    let cy = y + row as i32 * (size + 69);
+                    if cy + size + 55 < TOP || cy >= self.h - BAR {
+                        continue;
+                    }
+                    let r = R(x + (j % cols) as i32 * (size + 16), cy, size, size + 51);
+                    let item = a.page.shelves[group].items[first + j].clone();
+                    self.tile(a, r, base + first + j, &item);
+                }
+                y += count.div_ceil(cols) as i32 * (size + 69);
+            } else {
+                for j in 0..n {
+                    if y + 55 >= TOP && y < self.h - BAR {
+                        let s = a.page.shelves[group].items[j].clone();
+                        if s.kind == Kind::Collection {
+                            let r = R(x, y, w, 44);
+                            let over = self.hit(r, Act::Row(base + j), "");
+                            self.rounded(r, 4, if over { p.hover } else { p.field });
+                            self.label(R(x + 18, y, w - 60, 44), &s.title, 14, p.text);
+                            self.icon(R(x + w - 41, y, 30, 44), 0xe76c, 13, p.soft)
+                        } else {
+                            self.track(a, R(x - 5, y, w + 10, 55), base + j, &s, false)
+                        }
+                    }
+                    y += 55;
+                }
+                y += 14;
+            }
+            base += n;
+        }
+        if a.loading {
+            self.text(R(x, y + 10, w, 36), "Loading music…", 14, p.soft);
+            y += 62
+        } else if let Some(error) = &a.error {
+            self.empty(
+                y + 28,
+                "Couldn’t load music",
+                error,
+                Some((
+                    "Try again",
+                    if a.page.continuation.is_some() {
+                        Act::LoadMore
+                    } else {
+                        Act::Reload
+                    },
+                )),
+            );
+            y += 164;
+        } else {
+            if base == 0 {
+                let note = if matches!(
+                    v,
+                    View::Detail(Item {
+                        kind: Kind::Playlist,
+                        ..
+                    })
+                ) {
+                    "This playlist may contain only videos or unavailable tracks."
+                } else {
+                    "Try a different search or refresh the page."
+                };
+                self.empty(y + 40, "No music to show", note, None);
+                y += 130;
+            }
+            if a.page.continuation.is_some() {
+                self.action(
+                    R(x + (w - 126) / 2, y + 4, 126, 34),
+                    "Load more",
+                    Act::LoadMore,
+                    false,
+                );
+                y += 52;
+            }
+        }
+        y + 20 + a.scroll - (self.h - BAR)
+    }
+    fn playing(&mut self, a: &mut App) -> i32 {
+        let p = self.p;
+        let left = rail(self.w);
+        let avail = self.w - left;
+        let area = self.h - TOP - BAR;
+        let Some(s) = a.deck.queue.current().cloned() else {
+            self.empty(
+                TOP + area / 3,
+                "Nothing playing",
+                "Pick a song to see your queue and lyrics.",
+                Some(("Search music", Act::Go(View::Search(String::new(), None)))),
+            );
+            return 0;
+        };
+        let full = a.history.current == View::Playing;
+        let split = left
+            + if full {
+                (avail * 48 / 100).min(650)
+            } else {
+                (avail * 39 / 100).min(520)
+            };
+        let side = (split - left - 70).min(area - 210).clamp(140, 410);
+        let mid = (left + split) / 2;
+        let y = TOP + ((area - side - 158) / 2).max(25);
+        self.cover(a, R(mid - side / 2, y, side, side), &s.art);
+        self.center(
+            R(left + 12, y + side + 18, split - left - 24, 33),
+            &s.title,
+            20,
+            p.text,
+        );
+        self.center(
+            R(left + 12, y + side + 52, split - left - 24, 24),
+            &s.subtitle,
+            14,
+            p.soft,
+        );
+        let sy = y + side + 92;
+        self.button(
+            R(mid - 90, sy, 38, 38),
+            0xe8e0,
+            18,
+            Act::Rate(-1),
+            "Dislike",
+            a.rating(&s) == -1,
+        );
+        self.button(
+            R(mid - 42, sy, 38, 38),
+            if a.rating(&s) == 1 { 0xeb52 } else { HEART },
+            18,
+            Act::Rate(1),
+            "Like",
+            a.rating(&s) == 1,
+        );
+        self.button(
+            R(mid + 6, sy, 38, 38),
+            0xe93e,
+            18,
+            Act::Radio,
+            "Start radio",
+            false,
+        );
+        self.button(
+            R(mid + 54, sy, 38, 38),
+            MORE,
+            17,
+            Act::Menu(CURRENT),
+            "Song options",
+            false,
+        );
+        self.fill(R(split, TOP, 1, area), p.line);
+        let words = matches!(a.history.current, View::Lyrics);
+        let x = split + 25;
+        let w = self.w - x - 25;
+        let tab = if words { View::Lyrics } else { View::Queue };
+        self.tabs(
+            x,
+            TOP + 22,
+            &[("Up next", View::Queue), ("Lyrics", View::Lyrics)],
+            &tab,
+        );
+        if !words {
+            let auto = R(x + w - 118, TOP + 23, 120, 31);
+            let hot = self.hit(auto, Act::Autoplay, "Continue with radio");
+            self.right(
+                R(auto.0, auto.1, 78, 31),
+                "Autoplay",
+                13,
+                if hot { p.text } else { p.soft },
+            );
+            self.toggle(R(x + w - 30, TOP + 31, 30, 16), a.cfg.autoplay);
+        }
+        let top = TOP + 78;
+        let h = self.h - BAR - top - 10;
+        let bounds = R(x - 8, top, w + 16, h);
+        self.clip(bounds);
+        self.bounds = Some(bounds);
+        let mut max = 0;
+        if words {
+            if let Some(Some(l)) = a.words() {
+                let active = l.active(a.deck.position());
+                let synced = l.synced();
+                let start = if synced {
+                    top + h * 2 / 5 - active.unwrap_or(0) as i32 * 48 - self.lyric_offset
+                } else {
+                    top + 5 - a.scroll
+                };
+                for (i, (time, line)) in l.lines.iter().enumerate() {
+                    let cy = start + i as i32 * 48;
+                    if cy + 48 < top || cy > top + h {
+                        continue;
+                    }
+                    let r = R(x, cy, w, 48);
+                    let hot = time.is_some_and(|t| self.hit(r, Act::Jump(t), "Seek to line"));
+                    let on = active == Some(i);
+                    self.label(
+                        r,
+                        line,
+                        if on { 19 } else { 16 },
+                        if on {
+                            p.accent
+                        } else if hot || !synced {
+                            p.text
+                        } else {
+                            p.soft
+                        },
+                    );
+                }
+                if !synced {
+                    max = l.lines.len() as i32 * 48 + 8 - h
+                }
+                self.unclip();
+                self.right(R(x + w - 146, TOP + 22, 146, 34), l.source, 12, p.soft);
+            } else {
+                self.text(
+                    R(x, top, w, 37),
+                    if a.words().is_some() {
+                        "No lyrics available for this song."
+                    } else {
+                        "Finding lyrics…"
+                    },
+                    14,
+                    p.soft,
+                );
+            }
+        } else {
+            let n = a.deck.queue.iter().count();
+            let first = (a.scroll / 55).max(0) as usize;
+            for i in first..n.min(first + (h / 55) as usize + 2) {
+                if let Some(s) = a.deck.queue.at(i).cloned() {
+                    self.track(
+                        a,
+                        R(x - 4, top + i as i32 * 55 - a.scroll, w + 8, 55),
+                        i,
+                        &s,
+                        true,
+                    )
+                }
+            }
+            let total = n as i32 * 55;
+            if a.deck.radio.is_some() {
+                self.text(
+                    R(x, top + total - a.scroll, w, 34),
+                    "Finding more songs…",
+                    13,
+                    p.soft,
+                )
+            }
+            max = total + if a.deck.radio.is_some() { 40 } else { 0 } - h;
+        }
+        self.unclip();
+        max
+    }
+    fn toggle(&self, r: R, on: bool) {
+        let p = self.p;
+        self.rounded(r, 8, if on { p.accent } else { mix(p.bg, p.text, 30) });
+        self.rounded(
+            R(r.0 + if on { r.2 - 13 } else { 3 }, r.1 + 3, 10, 10),
+            5,
+            if on { p.ink } else { p.text },
+        )
+    }
+    fn settings(&mut self, a: &App) -> i32 {
+        let x = rail(self.w) + 36;
+        let w = (self.w - x - 36).min(860);
+        let p = self.p;
+        let end = x + w;
+        let mut y = TOP + 24 - a.scroll;
+        self.label(R(x, y, w, 42), "Settings", 29, p.text);
+        y += 68;
+        self.label(R(x, y, w, 28), "YouTube Music", 19, p.text);
+        y += 37;
+        if a.signed_in() {
+            self.text(
+                R(x, y, w - 124, 32),
+                "Cookies stored with Windows account protection",
+                14,
+                p.soft,
+            );
+            self.action(R(end - 98, y, 98, 32), "Sign out", Act::SignOut, false);
+            y += 43;
+        } else {
+            self.text(
+                R(x, y, w, 25),
+                "Sign in at music.youtube.com in Edge or Chrome.",
+                14,
+                p.text,
+            );
+            self.text(R(x,y+26,w,25),"Import a Netscape cookies.txt export, or copy the Cookie request header in DevTools.",13,p.soft);
+            self.text(
+                R(x, y + 50, w, 25),
+                "Keep it private. PearLite encrypts the saved copy for this Windows account.",
+                13,
+                p.soft,
+            );
+            y += 90;
+        }
+        self.action(R(x, y, 162, 34), "Import cookies.txt", Act::Cookies, true);
+        self.action(
+            R(x + 172, y, 170, 34),
+            "Paste Cookie header",
+            Act::Paste,
+            false,
+        );
+        y += 60;
+        self.fill(R(x, y, w, 1), p.line);
+        y += 21;
+        self.label(R(x, y, w, 28), "Playback", 19, p.text);
+        y += 42;
+        self.text(R(x, y, w - 190, 33), "Volume step", 14, p.text);
+        self.action(R(end - 136, y, 34, 32), "−", Act::Step(-1), false);
+        self.center(
+            R(end - 102, y, 68, 32),
+            &format!("{}%", a.cfg.volume_step),
+            14,
+            p.text,
+        );
+        self.action(R(end - 34, y, 34, 32), "+", Act::Step(1), false);
+        y += 47;
+        let hot = self.hit(R(x, y, w, 34), Act::Autoplay, "");
+        self.text(
+            R(x, y, w - 88, 34),
+            "Continue with radio when the queue ends",
+            14,
+            if hot { p.accent } else { p.text },
+        );
+        self.toggle(R(end - 33, y + 9, 32, 16), a.cfg.autoplay);
+        y += 51;
+        self.label(R(x, y, w - 160, 23), "yt-dlp", 14, p.text);
+        self.text(
+            R(x, y + 24, w - 160, 24),
+            &a.resolver_path
+                .as_ref()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| "Install the stream resolver before playing music.".into()),
+            12,
+            p.soft,
+        );
+        self.action(
+            R(end - 144, y + 6, 144, 34),
+            if a.updating {
+                "Updating…"
+            } else if a.resolver_path.is_some() {
+                "Update yt-dlp"
+            } else {
+                "Install yt-dlp"
+            },
+            Act::Update,
+            false,
+        );
+        y += 72;
+        self.fill(R(x, y, w, 1), p.line);
+        y += 21;
+        self.label(R(x, y, w - 150, 34), "Appearance", 19, p.text);
+        self.action(R(end - 144, y, 144, 34), "Import theme", Act::Import, false);
+        y += 48;
+        for (index, name, color) in std::iter::once((None, "Graphite", 0xc1e893)).chain(
+            a.cfg
+                .themes
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (Some(i), t.name.as_str(), t.colors().unwrap_or([0; 4])[3])),
+        ) {
+            let r = R(x, y, w, 42);
+            let active = index.map(|_| name) == a.cfg.theme.as_deref();
+            if self.hit(r, Act::Theme(index), "") {
+                self.rounded(r, 4, p.hover)
+            }
+            self.rounded(R(x + 5, y + 13, 16, 16), 8, color);
+            self.text(R(x + 36, y, w - 150, 42), name, 14, p.text);
+            if active {
+                self.icon(R(end - 100, y, 46, 42), 0xe73e, 15, p.accent)
+            }
+            if let Some(i) = index {
+                self.button(
+                    R(end - 35, y + 5, 33, 33),
+                    0xe74d,
+                    15,
+                    Act::Delete(i),
+                    "Remove theme",
+                    false,
+                )
+            }
+            y += 44;
+        }
+        y + 32 + a.scroll - (self.h - BAR)
+    }
+    fn menu(&mut self, a: &App, (x, y, song, can_remove): &Menu) {
+        use SongAction::*;
+        let mut items = vec![
+            (Next, "Play next"),
+            (Append, "Add to queue"),
+            (Radio, "Start radio"),
+            (
+                Like,
+                if a.rating(song) == 1 {
+                    "Remove like"
+                } else {
+                    "Like"
+                },
+            ),
+            (
+                Dislike,
+                if a.rating(song) == -1 {
+                    "Remove dislike"
+                } else {
+                    "Dislike"
+                },
+            ),
+            (Add, "Add to playlist"),
+        ];
+        if *can_remove {
+            items.push((Remove, "Remove from playlist"))
+        }
+        let height = items.len() as i32 * 34 + 12;
+        let x = (*x - 192).max(5);
+        let y = (*y + 8).min(self.h - height - 6);
+        let p = self.p;
+        self.hits.clear();
+        self.hit(R(0, 0, self.w, self.h), Act::Dismiss, "");
+        self.rounded(R(x - 1, y - 1, 207, height + 2), 7, p.line);
+        self.rounded(R(x, y, 205, height), 7, p.surface);
+        for (i, (cmd, label)) in items.iter().enumerate() {
+            let r = R(x + 5, y + 6 + 34 * i as i32, 195, 34);
+            if self.hit(r, Act::Song(*cmd), "") {
+                self.rounded(r, 4, p.hover)
+            }
+            self.text(R(x + 15, r.1, 182, 34), label, 14, p.text);
+        }
+    }
+    pub fn render(&mut self, a: &mut App, menu: Option<&Menu>, tip: bool) {
+        let (w, h, p) = (self.w, self.h, self.p);
+        self.fill(R(0, 0, w, h), p.bg);
+        self.chrome(a);
+        let r = R(rail(w), TOP, w - rail(w), h - TOP - BAR);
+        self.clip(r);
+        self.bounds = Some(r);
+        self.max_scroll = match a.history.current {
+            View::Playing | View::Lyrics | View::Queue => self.playing(a),
+            View::Settings => self.settings(a),
+            _ => self.browse(a),
+        }
+        .max(0);
+        self.unclip();
+        self.bounds = None;
+        if self.max_scroll > 0 {
+            let height = (r.3 * r.3 / (self.max_scroll + r.3)).max(36);
+            let offset = ((r.3 - height) as i64 * a.scroll as i64 / self.max_scroll as i64) as i32;
+            let over = self.hit(R(w - 13, TOP, 13, r.3), Act::Scroll, "");
+            self.rounded(
+                R(w - 8, TOP + offset, 5, height),
+                2,
+                mix(p.bg, p.text, if over { 54 } else { 25 }),
+            )
+        }
+        self.player(a);
+        if let Some((_, msg)) = &a.notice {
+            let width = (msg.chars().count() as i32 * 7 + 40).clamp(120, w - 90);
+            let r = R((w - width) / 2, h - BAR - 53, width, 38);
+            self.rounded(r, 5, p.text);
+            self.center(r.inset(5), msg, 13, p.bg)
+        }
+        if let Some(menu) = menu {
+            self.menu(a, menu)
+        } else if tip
+            && let Some(hit) = self.hits.iter().rev().find(|t| t.r.has(self.mouse))
+            && !hit.tip.is_empty()
+        {
+            let width = hit.tip.len() as i32 * 7 + 22;
+            let r = R(
+                (self.mouse.0 - width / 2).clamp(5, w - width - 5),
+                (hit.r.1 - 35).max(0),
+                width,
+                28,
+            );
+            self.rounded(r, 3, p.text);
+            self.center(r, hit.tip, 12, p.bg)
+        }
+    }
+}

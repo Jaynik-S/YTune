@@ -45,7 +45,7 @@ fn decode(bytes: &[u8], size: u32) -> Result<Bitmap> {
         .thumbnail_exact(target, target)
         .into_rgba8()
         .into_raw();
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     Ok(Bitmap {
