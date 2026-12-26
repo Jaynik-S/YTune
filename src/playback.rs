@@ -41,6 +41,10 @@ pub struct Deck {
     pending_seek: Option<u64>,
 }
 impl Deck {
+    #[cfg(test)]
+    pub(crate) fn prime(&mut self, id: &str, url: String) {
+        self.cache.insert(id.into(), Stream::fixture(url));
+    }
     pub fn position(&self) -> u64 {
         self.pending_seek
             .unwrap_or_else(|| self.player.as_ref().map_or(0, Player::position))

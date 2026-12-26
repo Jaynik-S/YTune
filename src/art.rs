@@ -100,7 +100,10 @@ fn fetch(agent: &ureq::Agent, dir: &Path, used: &Mutex<Option<u64>>, key: &Key) 
         .read_to_vec()?;
     let b = decode(&bytes, *size)?;
     if let Ok(mut state) = used.lock() {
-        let total = state.get_or_insert_with(|| trim(dir, DISK_LIMIT).unwrap_or(0));
+        let total = state.get_or_insert_with(|| {
+            let _ = fs::create_dir_all(dir);
+            trim(dir, DISK_LIMIT).unwrap_or(0)
+        });
         if *total + bytes.len() as u64 > DISK_LIMIT {
             *total = trim(dir, DISK_LIMIT * 3 / 4).unwrap_or(DISK_LIMIT);
         }
@@ -134,7 +137,6 @@ impl Art {
                 send.clone(),
             );
             thread::spawn(move || {
-                let _ = fs::create_dir_all(&dir);
                 loop {
                     let job = rx.lock().unwrap().recv();
                     let Ok(key) = job else { break };
@@ -151,11 +153,10 @@ impl Art {
             bytes: 0,
         }
     }
-    pub fn get(&mut self, url: &str, large: bool) -> Option<&Bitmap> {
+    pub fn get(&mut self, url: &str, size: u32) -> Option<&Bitmap> {
         if !valid_art(url) {
             return None;
         }
-        let size = if large { 384 } else { 160 };
         if let Some(i) = self
             .cache
             .iter()

@@ -37,7 +37,7 @@ pub fn run() -> Result<()> {
             return Ok(());
         }
         RoInitialize(RO_INIT_SINGLETHREADED)?;
-        let result = create();
+        let result = config::data_dir().and_then(|dir| create(dir, |_| Ok(())));
         HOST.with(|h| {
             h.borrow_mut().take();
         });
@@ -47,8 +47,7 @@ pub fn run() -> Result<()> {
     }
 }
 
-fn create() -> Result<()> {
-    let dir = config::data_dir()?;
+fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result<()> {
     let mut recovered = false;
     let cfg = match Settings::load(&dir) {
         Ok(settings) => settings,
@@ -153,6 +152,7 @@ fn create() -> Result<()> {
         }
         let mut host = Host::new(hwnd, edit, icon, app, rx);
         host.resize();
+        prepare(&mut host)?;
         host.update(Ok(()));
         HOST.with(|h| *h.borrow_mut() = Some(host));
         ShowWindow(
@@ -368,5 +368,64 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             Some(0)
         });
         handled.unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{thread, time::Duration};
+
+    #[test]
+    #[ignore = "interactive Windows run with PEARLITE_TEST_AUDIO set to a generated 12-second test tone URI"]
+    fn window_queue() {
+        let uri = std::env::var("PEARLITE_TEST_AUDIO").unwrap();
+        let dir = std::env::temp_dir().join(format!("pearlite-window-{}", fastrand::u64(..)));
+        fs::create_dir(&dir).unwrap();
+        unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+        }
+        create(dir.clone(), |host| {
+            let app = &mut host.app;
+            app.cfg.volume = 0;
+            app.cfg.autoplay = false;
+            let tracks = ["First tone", "Second tone"].map(|title| Item {
+                id: title.into(),
+                title: title.into(),
+                subtitle: "Generated audio".into(),
+                seconds: 12,
+                ..Item::default()
+            });
+            for item in &tracks {
+                app.deck.prime(&item.id, uri.clone());
+                let words = crate::lyrics::lrc(concat!(
+                    "[00:00.00]Start of test\n",
+                    "[00:03.00]Three seconds\n",
+                    "[00:06.00]Halfway through the test\n",
+                    "[00:09.00]Last three seconds"
+                ));
+                app.lyrics.push_back((item.id.clone(), Some(words)));
+            }
+            app.start(tracks.to_vec(), 0)?;
+            app.visit(View::Lyrics);
+            let hwnd = host.hwnd as usize;
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(17));
+                unsafe {
+                    PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+                }
+            });
+            Ok(())
+        })
+        .unwrap();
+        let host = HOST.with(|h| h.borrow_mut().take().unwrap());
+        assert_eq!(host.app.deck.queue.cursor, 1, "First track did not advance");
+        assert!(host.hits.iter().any(|h| matches!(h.act, Act::Jump(6000))));
+        drop(host);
+        unsafe {
+            RoUninitialize();
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

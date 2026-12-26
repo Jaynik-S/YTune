@@ -59,6 +59,7 @@ struct Host {
     max_scroll: i32,
     unmuted: i32,
     lyric_offset: i32,
+    active_line: Option<usize>,
     clock: bool,
     brush: HBRUSH,
     field_color: u32,
@@ -86,6 +87,7 @@ impl Host {
             max_scroll: 0,
             unmuted: 60,
             lyric_offset: 0,
+            active_line: None,
             clock: false,
             brush: null_mut(),
             field_color: 0,
@@ -176,7 +178,14 @@ impl Host {
             self.redraw();
         }
     }
+    fn current_line(&self) -> Option<usize> {
+        if self.app.history.current != View::Lyrics {
+            return None;
+        }
+        self.app.words()?.as_ref()?.active(self.app.deck.position())
+    }
     fn paint(&mut self) {
+        self.active_line = self.current_line();
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut ps);
@@ -207,10 +216,19 @@ impl Host {
                     seek_preview: self.seek,
                     lyric_offset: self.lyric_offset,
                 };
-                f.render(&mut self.app, self.menu.as_ref(), self.tip);
-                self.max_scroll = f.max_scroll;
-                self.hits = f.hits;
                 let r = ps.rcPaint;
+                if r.top >= px(self.h - BAR, self.dpi)
+                    && self.menu.is_none()
+                    && !self.hits.is_empty()
+                {
+                    // The clock invalidates just the transport strip. Retain the
+                    // content pixels and hit targets until the next full update.
+                    f.player(&mut self.app);
+                } else {
+                    f.render(&mut self.app, self.menu.as_ref(), self.tip);
+                    self.max_scroll = f.max_scroll;
+                    self.hits = f.hits;
+                }
                 BitBlt(
                     dc,
                     r.left,
@@ -670,6 +688,13 @@ impl Host {
             }
         }
         match id {
+            TICK if self.active_line == self.current_line() && self.menu.is_none() => {
+                let bar = R(0, self.h - BAR, self.w, BAR).physical(self.dpi);
+                unsafe {
+                    InvalidateRect(self.hwnd, &bar, 0);
+                }
+                return;
+            }
             NOTICE => self.app.notice = None,
             VOLUME => {
                 self.app.volume_hud = None;

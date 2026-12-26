@@ -195,6 +195,32 @@ impl Buffer {
             self.draw(r, &ch.to_string(), size, 0, c, DT_CENTER)
         }
     }
+    pub fn lyric(&self, r: R, s: &str, size: i32, c: u32) {
+        let mut chars: Vec<u16> = s.encode_utf16().take(2048).collect();
+        let mut bounds = r.physical(self.dpi);
+        let mut measured = bounds;
+        let flags = DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL;
+        unsafe {
+            SelectObject(self.dc, self.font(size, 600));
+            SetTextColor(self.dc, win(c));
+            DrawTextW(
+                self.dc,
+                chars.as_mut_ptr(),
+                chars.len() as i32,
+                &mut measured,
+                flags | DT_CALCRECT,
+            );
+            let extra = (bounds.bottom - measured.bottom).max(0);
+            bounds.top += extra / 2;
+            DrawTextW(
+                self.dc,
+                chars.as_mut_ptr(),
+                chars.len() as i32,
+                &mut bounds,
+                flags | DT_END_ELLIPSIS,
+            );
+        }
+    }
     pub fn bitmap(&self, r: R, image: &Bitmap) {
         let rect = r.physical(self.dpi);
         let mut info = BITMAPINFO::default();

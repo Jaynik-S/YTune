@@ -148,7 +148,21 @@ impl Frame<'_> {
         self.center(r, label, 13, if primary { p.ink } else { p.text });
     }
     fn cover(&self, app: &mut App, r: R, src: &str) {
-        if let Some(bitmap) = app.art.get(src, r.2 > 190) {
+        let large = r.2 > 120
+            && matches!(
+                app.history.current,
+                View::Playing | View::Queue | View::Lyrics
+            );
+        let size = if large {
+            384
+        } else if r.2 <= 64 {
+            96
+        } else if self.h > 1400 {
+            128
+        } else {
+            208
+        };
+        if let Some(bitmap) = app.art.get(src, size) {
             self.bitmap(r, bitmap)
         } else {
             self.rounded(r, 4, self.p.hover);
@@ -322,7 +336,7 @@ impl Frame<'_> {
             matches!(v, View::Settings),
         );
     }
-    fn player(&mut self, a: &mut App) {
+    pub(super) fn player(&mut self, a: &mut App) {
         let (w, y, p) = (self.w, self.h - BAR, self.p);
         self.fill(R(0, y, w, BAR), p.surface);
         self.fill(R(0, y, w, 1), p.line);
@@ -928,20 +942,23 @@ impl Frame<'_> {
             if let Some(Some(l)) = a.words() {
                 let active = l.active(a.deck.position());
                 let synced = l.synced();
+                let line_height = if w < 480 { 66 } else { 58 };
                 let start = if synced {
-                    top + h * 2 / 5 - active.unwrap_or(0) as i32 * 48 - self.lyric_offset
+                    let current = active.unwrap_or(0) as i32 * line_height;
+                    let end = l.lines.len().saturating_sub(1) as i32 * line_height;
+                    top + h * 2 / 5 - (current + self.lyric_offset).clamp(0, end)
                 } else {
                     top + 5 - a.scroll
                 };
                 for (i, (time, line)) in l.lines.iter().enumerate() {
-                    let cy = start + i as i32 * 48;
-                    if cy + 48 < top || cy > top + h {
+                    let cy = start + i as i32 * line_height;
+                    if cy + line_height < top || cy > top + h {
                         continue;
                     }
-                    let r = R(x, cy, w, 48);
+                    let r = R(x, cy, w, line_height);
                     let hot = time.is_some_and(|t| self.hit(r, Act::Jump(t), "Seek to line"));
                     let on = active == Some(i);
-                    self.label(
+                    self.lyric(
                         r,
                         line,
                         if on { 19 } else { 16 },
@@ -955,7 +972,7 @@ impl Frame<'_> {
                     );
                 }
                 if !synced {
-                    max = l.lines.len() as i32 * 48 + 8 - h
+                    max = l.lines.len() as i32 * line_height + 8 - h
                 }
                 self.unclip();
                 self.right(R(x + w - 146, TOP + 22, 146, 34), l.source, 12, p.soft);

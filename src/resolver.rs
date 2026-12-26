@@ -106,6 +106,13 @@ pub struct Stream {
 }
 
 impl Stream {
+    #[cfg(test)]
+    pub(crate) fn fixture(url: String) -> Self {
+        Self {
+            url,
+            expires: now() + 60,
+        }
+    }
     fn parse(url: &str, time: u64) -> Result<Self> {
         let (host, _) = url
             .strip_prefix("https://")
@@ -196,6 +203,23 @@ fn config_input(session: &Session) -> String {
     )
 }
 
+// Never surface raw stderr: extractor diagnostics can contain signed URLs,
+// file paths and authentication data. Keep actionable failure classes only.
+fn diagnostic(bytes: &[u8]) -> &'static str {
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    if text.contains("sign in") || text.contains("cookies are no longer valid") {
+        "YouTube needs sign-in. Import fresh cookies in Settings."
+    } else if text.contains("javascript runtime") || text.contains("challenge solving") {
+        "Check Deno on PATH and update yt-dlp in Settings."
+    } else if text.contains("not available in your country") {
+        "This song is unavailable in your region."
+    } else if text.contains("unavailable") || text.contains("private video") {
+        "This song is unavailable. Try another track."
+    } else {
+        "No audio stream. Update yt-dlp, check Deno or refresh your cookies."
+    }
+}
+
 pub fn resolve(
     dir: &Path,
     id: &str,
@@ -227,7 +251,7 @@ pub fn resolve(
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if session.is_some() {
         cmd.args(["--config-locations", "-"]).stdin(Stdio::piped());
     }
@@ -246,6 +270,12 @@ pub fn resolve(
         });
     }
     let output = child.stdout.take().context("Missing yt-dlp output")?;
+    let stderr = child.stderr.take().context("Missing yt-dlp status")?;
+    let reason = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.take(65536).read_to_end(&mut bytes);
+        diagnostic(&bytes)
+    });
     let reader = thread::spawn(move || {
         let mut s = String::new();
         output.take(65536).read_to_string(&mut s).map(|_| s)
@@ -259,10 +289,8 @@ pub fn resolve(
         WAIT_OBJECT_0 => (),
         _ => bail!("Cancelled"),
     }
-    ensure!(
-        status.success(),
-        "No audio stream. Update yt-dlp, check Deno or refresh your cookies."
-    );
+    let message = reason.join().unwrap_or("yt-dlp stopped unexpectedly");
+    ensure!(status.success(), "{message}");
     let output = reader
         .join()
         .map_err(|_| anyhow::anyhow!("yt-dlp stopped unexpectedly"))??;
@@ -297,6 +325,12 @@ mod tests {
             config_input(&s),
             "--add-headers 'Cookie:SAPISID=test'\\''quoted'\n"
         );
+    }
+    #[test]
+    fn sign_in_errors_are_actionable_and_redacted() {
+        let msg = diagnostic(b"Sign in to confirm you're not a bot. https://host/?secret=123");
+        assert!(msg.contains("Settings"));
+        assert!(!msg.contains("secret"));
     }
     #[test]
     #[ignore = "downloads the official yt-dlp release to an isolated temporary directory"]
