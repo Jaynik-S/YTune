@@ -79,12 +79,12 @@ impl App {
         let session = Session::load(&dir);
         let mut app = Self {
             resolver_path: resolver::locate(&dir),
+            history: History::new(cfg.homepage),
             cfg,
             dir,
             api: Api::new(None),
             send,
             art,
-            history: History::default(),
             page: Page::default(),
             loading: false,
             error: None,
@@ -136,7 +136,7 @@ impl App {
         self.fetching = None;
         self.lyrics.clear();
         self.ratings.clear();
-        self.history = History::default();
+        self.history = History::new(self.cfg.homepage);
         self.cached.clear();
         self.add_song = None;
         self.open_view();
@@ -435,5 +435,29 @@ impl App {
             _ => (),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Homepage;
+
+    fn library_app() -> App {
+        let dir = std::env::temp_dir().join(format!("pear-library-{}", fastrand::u64(..)));
+        let cfg = Settings {
+            homepage: Homepage::Library,
+            ..Settings::default()
+        };
+        App::new(dir, cfg, Arc::new(|_| {}))
+    }
+
+    #[test]
+    fn library_homepage_starts_without_request_or_back_entry_when_signed_out() {
+        let app = library_app();
+        assert_eq!(app.history.current, View::Library(Kind::Playlist));
+        assert!(!app.history.can_back());
+        assert!(!app.loading);
+        assert_eq!(app.request, 1);
     }
 }

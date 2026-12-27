@@ -426,6 +426,10 @@ impl Host {
                     self.app.song_action(s, cmd)?
                 }
             }
+            SetHomepage(page) => {
+                self.app.cfg.homepage = page;
+                self.app.save()
+            }
             Step(n) => {
                 self.app.cfg.volume_step = (self.app.cfg.volume_step as i32 + n).clamp(1, 10) as u8;
                 self.app.save()

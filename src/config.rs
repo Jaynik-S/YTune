@@ -71,6 +71,15 @@ pub enum Repeat {
     One,
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Homepage {
+    Library,
+    #[default]
+    #[serde(other)]
+    Home,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Window {
     pub x: i32,
@@ -83,6 +92,7 @@ pub struct Window {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    pub homepage: Homepage,
     pub volume: u8,
     pub volume_step: u8,
     pub autoplay: bool,
@@ -96,6 +106,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            homepage: Homepage::Home,
             volume: 65,
             volume_step: 1,
             autoplay: true,
@@ -159,6 +170,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn homepage_is_optional_and_round_trips() {
+        let mut cfg: Settings = serde_json::from_str(r#"{"volume":42}"#).unwrap();
+        assert_eq!(cfg.homepage, Homepage::Home);
+        cfg.homepage = Homepage::Library;
+        let saved = serde_json::to_vec(&cfg).unwrap();
+        let restored: Settings = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.homepage, Homepage::Library);
+        assert_eq!(restored.volume, 42);
+    }
+
     #[test]
     fn theme_validation_and_persistence() {
         let dir = std::env::temp_dir().join(format!("pear-conf-{}", fastrand::u64(..)));

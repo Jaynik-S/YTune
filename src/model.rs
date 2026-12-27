@@ -1,4 +1,4 @@
-use crate::config::Repeat;
+use crate::config::{Homepage, Repeat};
 use std::collections::HashSet;
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Hash)]
@@ -74,6 +74,17 @@ pub struct History {
     forward: Vec<View>,
 }
 impl History {
+    pub fn new(homepage: Homepage) -> Self {
+        let current = match homepage {
+            Homepage::Home => View::Home,
+            Homepage::Library => View::Library(Kind::Playlist),
+        };
+        Self {
+            current,
+            ..Self::default()
+        }
+    }
+
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
     }

@@ -1,7 +1,7 @@
 use super::draw::*;
 use crate::{
     app::{App, SongAction},
-    config::Repeat,
+    config::{Homepage, Repeat},
     model::*,
 };
 use std::ops::Deref;
@@ -61,6 +61,7 @@ pub enum Act {
     Jump(u64),
     Song(SongAction),
     Dismiss,
+    SetHomepage(Homepage),
     Step(i32),
     Cookies,
     Paste,
@@ -1032,7 +1033,22 @@ impl Frame<'_> {
         let end = x + w;
         let mut y = TOP + 24 - a.scroll;
         self.label(R(x, y, w, 42), "Settings", 29, p.text);
-        y += 68;
+        y += 60;
+        self.label(R(x, y, w - 192, 34), "Default homepage", 15, p.text);
+        for (offset, label, page) in [
+            (176, "Home", Homepage::Home),
+            (84, "Library", Homepage::Library),
+        ] {
+            self.action(
+                R(end - offset, y, 84, 34),
+                label,
+                Act::SetHomepage(page),
+                a.cfg.homepage == page,
+            );
+        }
+        y += 56;
+        self.fill(R(x, y, w, 1), p.line);
+        y += 21;
         self.label(R(x, y, w, 28), "YouTube Music", 19, p.text);
         y += 37;
         if a.signed_in() {
