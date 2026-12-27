@@ -45,6 +45,7 @@ struct Host {
     edit: HWND,
     icon: HICON,
     rx: Receiver<Event>,
+    palette: Palette,
     buffer: Option<Buffer>,
     hits: Vec<Hit>,
     menu: Option<Menu>,
@@ -68,6 +69,7 @@ struct Host {
 impl Host {
     fn new(hwnd: HWND, edit: HWND, icon: HICON, app: App, rx: Receiver<Event>) -> Self {
         Self {
+            palette: Palette::new(&app.cfg),
             app,
             hwnd,
             edit,
@@ -201,7 +203,7 @@ impl Host {
                     SendMessageW(self.edit, WM_SETFONT, b.font(14, Face::Regular) as usize, 1);
                     b
                 });
-                let p = Palette::new(&self.app.cfg);
+                let p = self.palette;
                 let mut f = Frame {
                     b,
                     p,
@@ -250,7 +252,7 @@ impl Host {
         }
     }
     fn edit_color(&mut self, dc: HDC) -> isize {
-        let p = Palette::new(&self.app.cfg);
+        let p = self.palette;
         unsafe {
             if self.brush.is_null() || self.field_color != p.field {
                 if !self.brush.is_null() {
@@ -447,12 +449,14 @@ impl Host {
                 self.app.cfg.theme = i
                     .and_then(|i| self.app.cfg.themes.get(i))
                     .map(|t| t.name.clone());
+                self.palette = Palette::new(&self.app.cfg);
                 self.app.save()
             }
             Delete(i) => {
                 if let Some(t) = self.app.cfg.themes.get(i) {
                     let name = t.name.clone();
                     self.app.cfg.remove(&name);
+                    self.palette = Palette::new(&self.app.cfg);
                     self.app.save()
                 }
             }
@@ -677,8 +681,11 @@ impl Host {
     }
     fn drain(&mut self) {
         while let Ok(evt) = self.rx.try_recv() {
+            let theme = matches!(evt, Event::Import(_, true, _));
             if let Err(e) = self.app.event(evt) {
                 self.app.notify(e.to_string())
+            } else if theme {
+                self.palette = Palette::new(&self.app.cfg);
             }
         }
         self.update(Ok(()))

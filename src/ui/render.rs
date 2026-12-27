@@ -125,7 +125,7 @@ impl Frame<'_> {
             glyph,
             s,
             if on {
-                self.p.accent
+                self.p.accent_text
             } else if over {
                 self.p.text
             } else {
@@ -178,18 +178,10 @@ impl Frame<'_> {
         let over = self.hit(r, Act::Go(view), if w < 90 { label } else { "" });
         let p = self.p;
         if on || over {
-            self.rounded(
-                r,
-                5,
-                if on {
-                    mix(p.rail, p.accent, 10)
-                } else {
-                    p.hover
-                },
-            )
+            self.rounded(r, 5, if on { p.selected } else { p.hover })
         }
         let c = if on {
-            p.accent
+            p.accent_text
         } else if over {
             p.text
         } else {
@@ -271,7 +263,12 @@ impl Frame<'_> {
         if !a.signed_in() {
             let sign = R(w - 226, 12, 72, 34);
             let over = self.hit(sign, Act::Go(View::Settings), "");
-            self.center(sign, "Sign in", 13, if over { p.text } else { p.accent });
+            self.center(
+                sign,
+                "Sign in",
+                13,
+                if over { p.text } else { p.accent_text },
+            );
         } else {
             self.button(
                 R(w - 200, 12, 34, 34),
@@ -424,7 +421,7 @@ impl Frame<'_> {
             R(r.0 + i32::from(!playing), r.1, r.2, r.3),
             if playing { 0xe769 } else { PLAY },
             17,
-            p.ink,
+            if over { p.ink } else { p.bg },
         );
         let duration = a.deck.duration();
         let frac = self
@@ -516,7 +513,7 @@ impl Frame<'_> {
                 label,
                 15,
                 if on {
-                    p.accent
+                    p.accent_text
                 } else if over {
                     p.text
                 } else {
@@ -552,7 +549,7 @@ impl Frame<'_> {
             R(x, y + w + 8, w, 23),
             &s.title,
             15,
-            if over { p.accent } else { p.text },
+            if over { p.accent_text } else { p.text },
         );
         self.text(R(x, y + w + 31, w, 21), &s.subtitle, 13, p.soft)
     }
@@ -561,18 +558,10 @@ impl Frame<'_> {
         let R(x, y, w, h) = r;
         let over = self.hit(r, if queue { Act::Queue(i) } else { Act::Row(i) }, "");
         if over || current {
-            self.rounded(
-                r,
-                4,
-                if over {
-                    p.hover
-                } else {
-                    mix(p.bg, p.accent, 7)
-                },
-            )
+            self.rounded(r, 4, if over { p.hover } else { p.current })
         }
         if over && s.song() {
-            self.icon(R(x + 7, y, 40, h), PLAY, 17, p.accent)
+            self.icon(R(x + 7, y, 40, h), PLAY, 17, p.accent_text)
         } else {
             self.cover(art, R(x + 7, y + (h - 40) / 2, 40, 40), &s.art, false)
         }
@@ -587,7 +576,11 @@ impl Frame<'_> {
             R(x + 60, y, desc, h),
             &s.title,
             &s.subtitle,
-            if current || over { p.accent } else { p.text },
+            if current || over {
+                p.accent_text
+            } else {
+                p.text
+            },
         );
         if s.song() {
             if !queue && w > 660 {
@@ -979,7 +972,7 @@ impl Frame<'_> {
                         line,
                         if on { 19 } else { 16 },
                         if on {
-                            p.accent
+                            p.accent_text
                         } else if hot || !synced {
                             p.text
                         } else {
@@ -1122,7 +1115,7 @@ impl Frame<'_> {
             R(x, y, w - 88, 34),
             "Continue with radio when the queue ends",
             14,
-            if hot { p.accent } else { p.text },
+            if hot { p.accent_text } else { p.text },
         );
         self.toggle(R(end - 33, y + 9, 32, 16), a.cfg.autoplay);
         y += 51;
@@ -1169,7 +1162,7 @@ impl Frame<'_> {
             self.rounded(R(x + 5, y + 13, 16, 16), 8, color);
             self.text(R(x + 36, y, w - 150, 42), name, 14, p.text);
             if active {
-                self.icon(R(end - 100, y, 46, 42), 0xe73e, 15, p.accent)
+                self.icon(R(end - 100, y, 46, 42), 0xe73e, 15, p.accent_text)
             }
             if let Some(i) = index {
                 self.button(
@@ -1203,7 +1196,7 @@ impl Frame<'_> {
         self.hits.clear();
         self.hit(R(0, 0, self.w, self.h), Act::Dismiss, "");
         self.rounded(R(x - 1, y - 1, 207, height + 2), 7, p.line);
-        self.rounded(R(x, y, 205, height), 7, p.surface);
+        self.rounded(R(x, y, 205, height), 7, p.popup);
         for (i, (cmd, label)) in items.iter().enumerate() {
             let r = R(x + 5, y + 6 + 34 * i as i32, 195, 34);
             if self.hit(r, Act::Song(*cmd), "") {

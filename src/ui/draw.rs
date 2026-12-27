@@ -1,7 +1,7 @@
 //! A persistent GDI back buffer with device-independent coordinates.
 use crate::{
     art::Bitmap,
-    config::{Settings, Theme},
+    config::{Settings, Theme, color},
 };
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
@@ -46,6 +46,10 @@ pub struct Palette {
     pub surface: u32,
     pub text: u32,
     pub accent: u32,
+    pub accent_text: u32,
+    pub selected: u32,
+    pub current: u32,
+    pub popup: u32,
     pub soft: u32,
     pub line: u32,
     pub hover: u32,
@@ -55,22 +59,29 @@ pub struct Palette {
 }
 impl Palette {
     pub fn new(s: &Settings) -> Self {
-        let [bg, surface, text, accent] = s
-            .active()
-            .and_then(|t| t.colors().ok())
-            .unwrap_or_else(|| Theme::default().colors().unwrap());
+        let default = Theme::default();
+        let theme = s.active().unwrap_or(&default);
+        let [bg, surface, text, accent] =
+            theme.colors().unwrap_or_else(|_| default.colors().unwrap());
+        let e = &theme.extras;
+        let optional = |s: &Option<String>| s.as_deref().and_then(color);
+        let rail = optional(&e.rail).unwrap_or_else(|| mix(bg, surface, 48));
         let l = (accent >> 16) * 299 + ((accent >> 8) & 255) * 587 + (accent & 255) * 114;
         Self {
             bg,
             surface,
             text,
             accent,
-            soft: mix(bg, text, 64),
-            line: mix(bg, text, 11),
-            hover: mix(bg, text, 9),
-            field: mix(bg, text, 6),
+            accent_text: optional(&e.accent_text).unwrap_or(accent),
+            selected: optional(&e.selected).unwrap_or_else(|| mix(rail, accent, 10)),
+            current: optional(&e.selected).unwrap_or_else(|| mix(bg, accent, 7)),
+            popup: optional(&e.popup).unwrap_or(surface),
+            soft: optional(&e.muted).unwrap_or_else(|| mix(bg, text, 64)),
+            line: optional(&e.line).unwrap_or_else(|| mix(bg, text, 11)),
+            hover: optional(&e.hover).unwrap_or_else(|| mix(bg, text, 9)),
+            field: optional(&e.field).unwrap_or_else(|| mix(bg, text, 6)),
             ink: if l >= 140000 { 0x131711 } else { 0xffffff },
-            rail: mix(bg, surface, 48),
+            rail,
         }
     }
 }
@@ -352,6 +363,24 @@ pub fn mark() -> HICON {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_colors_override_only_the_supplied_tokens() {
+        let mut cfg = Settings::default();
+        cfg.import(include_bytes!("../../examples/mist.json"))
+            .unwrap();
+        let mist = Palette::new(&cfg);
+        assert_eq!(mist.accent_text, mist.accent);
+        assert_eq!(mist.popup, mist.surface);
+        cfg.import(include_bytes!("../../examples/pear-glass.json"))
+            .unwrap();
+        let glass = Palette::new(&cfg);
+        assert_eq!(glass.soft, 0xbec7bd);
+        assert_eq!(glass.popup, 0x141c17);
+        assert_eq!(glass.accent_text, 0xa9cff1);
+        cfg.remove("Pear Glass");
+        assert_eq!(Palette::new(&cfg).accent, 0xc1e893);
+    }
 
     #[test]
     fn emoji_fallback_preserves_combined_sequences_and_other_scripts() {

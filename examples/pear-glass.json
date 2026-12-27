@@ -1,0 +1,17 @@
+{
+  "name": "Pear Glass",
+  "background": "#0d1210",
+  "surface": "#111814",
+  "text": "#f4f7f2",
+  "accent": "#3e6b94",
+  "accent_text": "#a9cff1",
+  "muted": "#bec7bd",
+  "rail": "#111814",
+  "popup": "#141c17",
+  "selected": "#253126",
+  "field": "#1a231e",
+  "hover": "#202622",
+  "line": "#272d29",
+  "background_opacity": 30,
+  "surface_opacity": 44
+}

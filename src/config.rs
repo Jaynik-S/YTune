@@ -28,6 +28,30 @@ pub struct Theme {
     pub surface: String,
     pub text: String,
     pub accent: String,
+    #[serde(default, flatten)]
+    pub extras: ThemeExtras,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ThemeExtras {
+    pub muted: Option<String>,
+    pub accent_text: Option<String>,
+    pub selected: Option<String>,
+    pub rail: Option<String>,
+    pub popup: Option<String>,
+    pub hover: Option<String>,
+    pub line: Option<String>,
+    pub field: Option<String>,
+    pub background_opacity: Option<u8>,
+    pub surface_opacity: Option<u8>,
+}
+
+pub fn color(value: &str) -> Option<u32> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
 }
 
 impl Default for Theme {
@@ -38,28 +62,43 @@ impl Default for Theme {
             surface: "#191b1e".into(),
             text: "#f2f3f5".into(),
             accent: "#c1e893".into(),
+            extras: ThemeExtras::default(),
         }
     }
 }
 
 impl Theme {
     pub fn colors(&self) -> Result<[u32; 4]> {
-        let mut out = [0; 4];
-        for (dest, color) in
-            out.iter_mut()
-                .zip([&self.background, &self.surface, &self.text, &self.accent])
-        {
-            let hex = color.strip_prefix('#').context("Expected #RRGGBB")?;
-            ensure!(
-                hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-                "Expected #RRGGBB"
-            );
-            *dest = u32::from_str_radix(hex, 16)?;
-        }
-        Ok(out)
+        let c = |value: &str| color(value).context("Expected #RRGGBB");
+        Ok([
+            c(&self.background)?,
+            c(&self.surface)?,
+            c(&self.text)?,
+            c(&self.accent)?,
+        ])
     }
     fn valid(&self) -> bool {
-        !self.name.trim().is_empty() && self.name.len() <= 80 && self.colors().is_ok()
+        let e = &self.extras;
+        !self.name.trim().is_empty()
+            && self.name.len() <= 80
+            && self.colors().is_ok()
+            && [
+                &e.muted,
+                &e.accent_text,
+                &e.selected,
+                &e.rail,
+                &e.popup,
+                &e.hover,
+                &e.line,
+                &e.field,
+            ]
+            .into_iter()
+            .flatten()
+            .all(|s| color(s).is_some())
+            && [e.background_opacity, e.surface_opacity]
+                .into_iter()
+                .flatten()
+                .all(|p| p <= 100)
     }
 }
 
@@ -148,7 +187,10 @@ impl Settings {
     }
     pub fn import(&mut self, data: &[u8]) -> Result<()> {
         let theme: Theme = serde_json::from_slice(data).context("Invalid theme JSON")?;
-        ensure!(theme.valid(), "Use a name and four #RRGGBB colors");
+        ensure!(
+            theme.valid(),
+            "Use a name, #RRGGBB colors and opacity from 0 to 100."
+        );
         self.themes.retain(|t| t.name != theme.name);
         self.theme = Some(theme.name.clone());
         self.themes.push(theme);
@@ -202,6 +244,25 @@ mod tests {
         assert!(Settings::load(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn glass_theme_import_is_validated_before_replacement() {
+        let mut cfg = Settings::default();
+        let glass = include_str!("../examples/pear-glass.json");
+        cfg.import(glass.as_bytes()).unwrap();
+        for invalid in [
+            glass.replace("#bec7bd", "#oops"),
+            glass.replace(": 44", ": 101"),
+        ] {
+            assert!(cfg.import(invalid.as_bytes()).is_err());
+        }
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let theme = restored.active().unwrap();
+        assert_eq!(theme.extras.surface_opacity, Some(44));
+        assert_eq!(theme.extras.muted.as_deref(), Some("#bec7bd"));
+        assert_eq!(restored.themes.len(), 1);
+    }
+
     #[test]
     fn bad_hex_is_rejected() {
         assert!(
