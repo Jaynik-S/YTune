@@ -2,11 +2,10 @@ use super::draw::*;
 use crate::{
     app::{App, SongAction},
     art::Art,
-    config::{Homepage, Repeat},
+    config::{Backdrop, Homepage, Repeat},
     model::*,
 };
 use std::ops::Deref;
-use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
 
 pub const TOP: i32 = 58;
 pub const BAR: i32 = 92;
@@ -70,6 +69,7 @@ pub enum Act {
     SignOut,
     Update,
     Import,
+    SetBackdrop(Backdrop),
     Theme(Option<usize>),
     Delete(usize),
     Scroll,
@@ -90,7 +90,6 @@ pub struct Frame<'a> {
     pub hits: Vec<Hit>,
     pub max_scroll: i32,
     pub bounds: Option<R>,
-    pub icon: HICON,
     pub maximized: bool,
     pub editing: bool,
     pub seek_preview: Option<f64>,
@@ -195,23 +194,12 @@ impl Frame<'_> {
     fn chrome(&mut self, a: &App) {
         let (w, h, s, p) = (self.w, self.h, rail(self.w), self.p);
         let v = &a.history.current;
-        self.fill(R(0, 0, s, h - BAR), p.rail);
+        self.background(R(0, 0, s, h - BAR), p.rail, p.surface_opacity);
+        if self.has_alpha() {
+            self.background(R(s, 0, w - s, TOP), p.surface, p.surface_opacity);
+        }
         self.fill(R(s - 1, 0, 1, h - BAR), p.line);
         self.fill(R(s, TOP - 1, w - s, 1), p.line);
-        let size = px(32, self.dpi);
-        unsafe {
-            DrawIconEx(
-                self.dc,
-                px(18, self.dpi),
-                px(12, self.dpi),
-                self.icon,
-                size,
-                size,
-                0,
-                std::ptr::null_mut(),
-                DI_NORMAL,
-            );
-        }
         if s > 90 {
             self.label(R(56, 0, 124, TOP), "PearLite", 19, p.text)
         }
@@ -342,7 +330,7 @@ impl Frame<'_> {
 
     pub(super) fn player(&mut self, a: &mut App) {
         let (w, y, p) = (self.w, self.h - BAR, self.p);
-        self.fill(R(0, y, w, BAR), p.surface);
+        self.background(R(0, y, w, BAR), p.surface, p.surface_opacity);
         self.fill(R(0, y, w, 1), p.line);
         let mid = w / 2;
         let cy = y + BAR / 2;
@@ -1147,6 +1135,26 @@ impl Frame<'_> {
         self.label(R(x, y, w - 150, 34), "Appearance", 19, p.text);
         self.action(R(end - 144, y, 144, 34), "Import theme", Act::Import, false);
         y += 48;
+        self.label(R(x, y, w - 270, 23), "Window backdrop", 15, p.text);
+        let hint = match a.cfg.backdrop {
+            Backdrop::Solid => "Lowest GPU usage. Effects require Windows 11 22H2 or later.",
+            Backdrop::Mica => "Tint the window with your desktop wallpaper.",
+            Backdrop::Acrylic => "Blur windows behind PearLite. Uses more GPU and battery.",
+        };
+        self.text(R(x, y + 23, w - 270, 22), hint, 13, p.soft);
+        for (offset, label, mode) in [
+            (256, "Solid", Backdrop::Solid),
+            (168, "Mica", Backdrop::Mica),
+            (80, "Acrylic", Backdrop::Acrylic),
+        ] {
+            self.action(
+                R(end - offset, y + 6, 80, 34),
+                label,
+                Act::SetBackdrop(mode),
+                a.cfg.backdrop == mode,
+            );
+        }
+        y += 60;
         for (index, name, color) in std::iter::once((None, "Graphite", 0xc1e893)).chain(
             a.cfg
                 .themes
@@ -1207,7 +1215,11 @@ impl Frame<'_> {
     }
     pub fn render(&mut self, a: &mut App, menu: Option<&Menu>, tip: bool) {
         let (w, h, p) = (self.w, self.h, self.p);
-        self.fill(R(0, 0, w, h), p.bg);
+        self.background(
+            R(rail(w), 0, w - rail(w), h - BAR),
+            p.bg,
+            p.background_opacity,
+        );
         self.chrome(a);
         let r = R(rail(w), TOP, w - rail(w), h - TOP - BAR);
         self.clip(r);

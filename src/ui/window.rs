@@ -155,6 +155,9 @@ fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result
         }
         let mut host = Host::new(hwnd, edit, icon, app, rx);
         host.resize();
+        if host.app.cfg.backdrop != Backdrop::Solid {
+            host.set_backdrop(host.app.cfg.backdrop);
+        }
         prepare(&mut host)?;
         host.update(Ok(()));
         HOST.with(|h| *h.borrow_mut() = Some(host));
@@ -190,6 +193,34 @@ fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result
         }
     }
     Ok(())
+}
+
+// Let Windows select the system material and its battery/contrast fallback.
+// A nonzero frame extension is only used with the alpha-aware back buffer.
+pub(super) fn backdrop(hwnd: HWND, mode: Backdrop) -> bool {
+    let kind = match mode {
+        Backdrop::Solid => DWMSBT_NONE,
+        Backdrop::Mica => DWMSBT_MAINWINDOW,
+        Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+    };
+    let enabled = mode != Backdrop::Solid;
+    let margins = windows_sys::Win32::UI::Controls::MARGINS {
+        cxLeftWidth: if enabled { -1 } else { 0 },
+        ..Default::default()
+    };
+    unsafe {
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            (&kind as *const i32).cast(),
+            size_of_val(&kind) as u32,
+        );
+        if enabled && hr < 0 {
+            return false;
+        }
+        let extended = DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0;
+        !enabled || extended
+    }
 }
 
 fn non_client(hwnd: HWND, lp: isize) -> LRESULT {
@@ -309,6 +340,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             match msg {
                 WAKE => host.drain(),
                 WM_PAINT => host.paint(),
+                WM_DWMCOMPOSITIONCHANGED if host.app.cfg.backdrop != Backdrop::Solid => {
+                    host.set_backdrop(host.app.cfg.backdrop);
+                    host.redraw();
+                }
                 WM_SIZE => {
                     host.resize();
                     host.update(Ok(()))
@@ -337,8 +372,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_XBUTTONUP
                 | WM_MOUSEWHEEL => {
+                    let hover = msg == WM_MOUSEMOVE && host.drag.is_none() && !host.tip;
+                    let previous = host.mouse;
                     let r = host.mouse_event(msg, wp, lp);
-                    host.update(r);
+                    if hover && r.is_ok() {
+                        // The pointer only changes a control when crossing its
+                        // bounds. Include parent rows and slider thumb overhang.
+                        for hit in &host.hits {
+                            if hit.r.has(previous) != hit.r.has(host.mouse) {
+                                InvalidateRect(hwnd, &hit.r.inset(-6).physical(host.dpi), 0);
+                            }
+                        }
+                    } else {
+                        host.update(r);
+                    }
                     if msg == WM_XBUTTONUP {
                         return Some(1);
                     }

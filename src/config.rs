@@ -119,6 +119,16 @@ pub enum Homepage {
     Home,
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backdrop {
+    Mica,
+    Acrylic,
+    #[default]
+    #[serde(other)]
+    Solid,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Window {
     pub x: i32,
@@ -132,6 +142,7 @@ pub struct Window {
 #[serde(default)]
 pub struct Settings {
     pub homepage: Homepage,
+    pub backdrop: Backdrop,
     pub volume: u8,
     pub volume_step: u8,
     pub autoplay: bool,
@@ -146,6 +157,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             homepage: Homepage::Home,
+            backdrop: Backdrop::Solid,
             volume: 65,
             volume_step: 1,
             autoplay: true,
@@ -245,10 +257,30 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn backdrop_is_separate_from_imported_themes() {
+        for json in ["{}", r#"{"backdrop":"unsupported"}"#] {
+            let cfg: Settings = serde_json::from_str(json).unwrap();
+            assert_eq!(cfg.backdrop, Backdrop::Solid);
+        }
+        let mut cfg = Settings {
+            backdrop: Backdrop::Mica,
+            ..Settings::default()
+        };
+        cfg.import(include_bytes!("../examples/pear-glass.json"))
+            .unwrap();
+        cfg.remove("Pear Glass");
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(restored.backdrop, Backdrop::Mica);
+    }
+
+    #[test]
     fn glass_theme_import_is_validated_before_replacement() {
         let mut cfg = Settings::default();
         let glass = include_str!("../examples/pear-glass.json");
         cfg.import(glass.as_bytes()).unwrap();
+        assert_eq!(cfg.backdrop, Backdrop::Solid);
+        cfg.backdrop = Backdrop::Acrylic;
         for invalid in [
             glass.replace("#bec7bd", "#oops"),
             glass.replace(": 44", ": 101"),
@@ -257,6 +289,7 @@ mod tests {
         }
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(restored.backdrop, Backdrop::Acrylic);
         let theme = restored.active().unwrap();
         assert_eq!(theme.extras.surface_opacity, Some(44));
         assert_eq!(theme.extras.muted.as_deref(), Some("#bec7bd"));

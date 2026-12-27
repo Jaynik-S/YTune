@@ -25,7 +25,22 @@ Cookies grant account access. Keep the source export and clipboard private. Pear
 - Scroll over the volume control or press **Ctrl+Up/Down**. Settings supports 1–10% per step. Click the speaker to mute.
 - Click the track in the bottom bar for Now Playing. The upper-right arrow hides or shows Up next and Lyrics. Use **+** beside the track to add it to a playlist, or **…** on a song for queue, radio and playlist actions. Removal is available on playlist rows with an entry ID and requires edit access.
 - **Settings → Default homepage** opens Home or Library (Playlists) at startup. Library shows a sign-in prompt until you import cookies.
-- **Settings → Import theme** accepts JSON like [Mist](examples/mist.json). Select Graphite to restore the default. Reimporting the same name replaces that theme.
+
+## Custom themes
+
+Open **Settings → Appearance → Import theme** and choose [Pear Glass](examples/pear-glass.json) or [Mist](examples/mist.json). PearLite immediately applies the palette and stores a local copy. Reimport the same name to update it. Select Graphite to restore the default or use the trash icon to remove a custom theme.
+
+To make a theme, copy either example and change its `name`. Use six-digit `#RRGGBB` colors. The only required colors are `background`, `surface`, `text` and `accent`. Additional colors are optional.
+
+| Theme fields | Used for |
+| --- | --- |
+| `muted`, `accent_text` | Secondary labels and highlighted text. Use a lighter label color when the accent is dark. |
+| `rail`, `field`, `popup` | Sidebar, search box and song menu |
+| `selected`, `hover`, `line` | Current selection, pointer feedback and dividers |
+
+Under **Window backdrop**, choose **Solid** for the lowest GPU usage (default), **Mica** for a wallpaper tint, or **Acrylic** for blurred windows behind PearLite. Choose Pear Glass with Acrylic for the closest match to the original stylesheet. Effects use more GPU power, especially with motion behind the player. Windows controls the blur strength and can substitute a solid background. Effects require Windows 11 22H2 or later and Windows transparency effects enabled.
+
+The backdrop choice is saved separately. Importing or switching a theme leaves it unchanged. With either effect, optional `background_opacity` and `surface_opacity` values control the main tint and the sidebar, title bar and playbar tint respectively. Use integer percentages from 0 to 100 (defaults 30 and 44). Text, menus and artwork stay opaque.
 
 ## Local data and maintenance
 

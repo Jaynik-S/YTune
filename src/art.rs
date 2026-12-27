@@ -47,6 +47,7 @@ fn decode(bytes: &[u8], size: u32) -> Result<Bitmap> {
         .into_raw();
     for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
+        p[3] = 0; // GDI BGRX, including unscaled artwork on translucent windows.
     }
     Ok(Bitmap {
         width: target as i32,

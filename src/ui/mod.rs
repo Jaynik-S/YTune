@@ -6,7 +6,7 @@ pub use window::run;
 
 use crate::{
     app::{App, Event},
-    config::{Settings, Window},
+    config::{Backdrop, Settings, Window},
     model::*,
 };
 use anyhow::{Context, Result, ensure};
@@ -181,6 +181,22 @@ impl Host {
             self.redraw();
         }
     }
+    fn set_backdrop(&mut self, requested: Backdrop) {
+        let previous = self.app.cfg.backdrop;
+        let applied = if window::backdrop(self.hwnd, requested) {
+            requested
+        } else {
+            window::backdrop(self.hwnd, Backdrop::Solid);
+            self.app
+                .notify("Window effect unavailable. Using solid colors.");
+            Backdrop::Solid
+        };
+        if (previous == Backdrop::Solid) != (applied == Backdrop::Solid) {
+            self.buffer = None;
+            self.hits.clear();
+        }
+        self.app.cfg.backdrop = applied;
+    }
     fn current_line(&self) -> Option<usize> {
         if !self.app.lyrics_visible() {
             return None;
@@ -193,16 +209,23 @@ impl Host {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(self.hwnd, &mut ps);
             if self.w >= 400 && self.h >= 350 && IsIconic(self.hwnd) == 0 {
-                let b = self.buffer.get_or_insert_with(|| {
+                if self.buffer.is_none() {
                     let b = Buffer::new(
                         dc,
                         px(self.w, self.dpi) + 2,
                         px(self.h, self.dpi) + 2,
                         self.dpi,
+                        self.app.cfg.backdrop != Backdrop::Solid,
                     );
+                    if self.app.cfg.backdrop != Backdrop::Solid && !b.has_alpha() {
+                        self.set_backdrop(Backdrop::Solid);
+                        self.app
+                            .notify("Window effect unavailable. Using solid colors.");
+                    }
                     SendMessageW(self.edit, WM_SETFONT, b.font(14, Face::Regular) as usize, 1);
-                    b
-                });
+                    self.buffer = Some(b);
+                }
+                let b = self.buffer.as_ref().unwrap();
                 let p = self.palette;
                 let mut f = Frame {
                     b,
@@ -213,7 +236,6 @@ impl Host {
                     hits: Vec::with_capacity(64),
                     max_scroll: 0,
                     bounds: None,
-                    icon: self.icon,
                     maximized: IsZoomed(self.hwnd) != 0,
                     editing: self.editing,
                     seek_preview: self.seek,
@@ -232,17 +254,22 @@ impl Host {
                     self.max_scroll = f.max_scroll;
                     self.hits = f.hits;
                 }
-                BitBlt(
-                    dc,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    b.dc,
-                    r.left,
-                    r.top,
-                    SRCCOPY,
-                );
+                b.present(dc, r);
+                // DrawIconEx already produces normal alpha.
+                if r.top < px(TOP, self.dpi) && r.left < px(52, self.dpi) {
+                    let size = px(32, self.dpi);
+                    DrawIconEx(
+                        dc,
+                        px(18, self.dpi),
+                        px(12, self.dpi),
+                        self.icon,
+                        size,
+                        size,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                }
             }
             EndPaint(self.hwnd, &ps);
             if !self.app.panel_collapsed && self.app.scroll > self.max_scroll {
@@ -445,6 +472,12 @@ impl Host {
             }
             SignOut => self.app.sign_in(None)?,
             Update => self.app.update(),
+            SetBackdrop(mode) => {
+                if self.app.cfg.backdrop != mode {
+                    self.set_backdrop(mode);
+                    self.app.save()
+                }
+            }
             Theme(i) => {
                 self.app.cfg.theme = i
                     .and_then(|i| self.app.cfg.themes.get(i))

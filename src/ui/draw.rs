@@ -43,6 +43,8 @@ pub fn mix(a: u32, b: u32, p: u32) -> u32 {
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: u32,
+    pub background_opacity: u8,
+    pub surface_opacity: u8,
     pub surface: u32,
     pub text: u32,
     pub accent: u32,
@@ -69,6 +71,8 @@ impl Palette {
         let l = (accent >> 16) * 299 + ((accent >> 8) & 255) * 587 + (accent & 255) * 114;
         Self {
             bg,
+            background_opacity: e.background_opacity.unwrap_or(30),
+            surface_opacity: e.surface_opacity.unwrap_or(44),
             surface,
             text,
             accent,
@@ -125,15 +129,88 @@ fn text_units(s: &str) -> Vec<u16> {
     units
 }
 
+// Bound the amount of writable pixel memory independent of window height.
+// GDI still owns the main bitmap. Only the invalidated rows pass through here.
+const BAND_ROWS: i32 = 32;
+struct Band {
+    dc: HDC,
+    bitmap: HBITMAP,
+    data: *mut u32,
+    width: i32,
+}
+impl Band {
+    fn new(target: HDC, width: i32) -> Option<Self> {
+        if width <= 0 || width > i32::MAX / (BAND_ROWS * 4) {
+            return None;
+        }
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -BAND_ROWS;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        unsafe {
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() {
+                return None;
+            }
+            if bits.is_null() {
+                DeleteObject(bitmap);
+                return None;
+            }
+            // A partial paint may leave the end of each scanline untouched.
+            bits.cast::<u32>()
+                .write_bytes(0, (width * BAND_ROWS) as usize);
+            let dc = CreateCompatibleDC(target);
+            let band = Self {
+                dc,
+                bitmap,
+                data: bits.cast(),
+                width,
+            };
+            if dc.is_null() || SelectObject(dc, bitmap).is_null() {
+                return None;
+            }
+            Some(band)
+        }
+    }
+    fn write(&self, rows: i32, fill: Option<u32>) {
+        assert!((1..=BAND_ROWS).contains(&rows));
+        // Only this UI thread accesses the DIB. Flush GDI before the CPU
+        // write and keep the slice within the selected bitmap's lifetime.
+        let pixels = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts_mut(self.data, (rows * self.width) as usize)
+        };
+        if let Some(tint) = fill {
+            pixels.fill(tint);
+        } else {
+            for p in pixels {
+                *p ^= 0xff000000;
+            }
+        }
+    }
+}
+impl Drop for Band {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.dc);
+            DeleteObject(self.bitmap);
+        }
+    }
+}
+
 pub struct Buffer {
     pub dc: HDC,
     bitmap: HBITMAP,
+    band: Option<Band>,
     previous: HGDIOBJ,
     fonts: RefCell<HashMap<(i32, Face), HFONT>>,
     pub dpi: i32,
 }
 impl Buffer {
-    pub fn new(target: HDC, w: i32, h: i32, dpi: i32) -> Self {
+    pub fn new(target: HDC, w: i32, h: i32, dpi: i32, translucent: bool) -> Self {
         unsafe {
             let dc = CreateCompatibleDC(target);
             let bitmap = CreateCompatibleBitmap(target, w, h);
@@ -145,6 +222,11 @@ impl Buffer {
             Self {
                 dc,
                 bitmap,
+                band: if translucent && GetDeviceCaps(target, BITSPIXEL as i32) == 32 {
+                    Band::new(target, w)
+                } else {
+                    None
+                },
                 previous,
                 fonts: RefCell::default(),
                 dpi,
@@ -182,6 +264,74 @@ impl Buffer {
                     )
                 }
             })
+    }
+    pub fn has_alpha(&self) -> bool {
+        self.band.is_some()
+    }
+    pub fn background(&self, r: R, color: u32, opacity: u8) {
+        let Some(band) = &self.band else {
+            return self.fill(r, color);
+        };
+        let percent = u32::from(opacity);
+        let alpha = (percent * 255 + 50) / 100;
+        let tint = ((255 - alpha) << 24) | mix(0, color, percent);
+        let rect = r.physical(self.dpi);
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let mut rows = height.min(4);
+        if rows <= 0 || width <= 0 {
+            return;
+        }
+        // Duplicate a few prepared rows with native copies. Standard
+        // FillRect would discard the alpha channel.
+        band.write(rows, Some(tint));
+        unsafe {
+            BitBlt(
+                self.dc, rect.left, rect.top, width, rows, band.dc, 0, 0, SRCCOPY,
+            );
+            while rows < height {
+                let n = (height - rows).min(rows);
+                BitBlt(
+                    self.dc,
+                    rect.left,
+                    rect.top + rows,
+                    width,
+                    n,
+                    self.dc,
+                    rect.left,
+                    rect.top,
+                    SRCCOPY,
+                );
+                rows += n;
+            }
+        }
+    }
+    pub fn present(&self, target: HDC, r: RECT) {
+        let width = r.right - r.left;
+        unsafe {
+            let Some(band) = &self.band else {
+                BitBlt(
+                    target,
+                    r.left,
+                    r.top,
+                    width,
+                    r.bottom - r.top,
+                    self.dc,
+                    r.left,
+                    r.top,
+                    SRCCOPY,
+                );
+                return;
+            };
+            // GDI writes foreground pixels with alpha zero. The background
+            // stores inverse alpha, so one XOR restores both in the same pass.
+            for y in (r.top..r.bottom).step_by(BAND_ROWS as usize) {
+                let rows = (r.bottom - y).min(BAND_ROWS);
+                BitBlt(band.dc, 0, 0, width, rows, self.dc, r.left, y, SRCCOPY);
+                band.write(rows, None);
+                BitBlt(target, r.left, y, width, rows, band.dc, 0, 0, SRCCOPY);
+            }
+        }
     }
     pub fn fill(&self, r: R, c: u32) {
         if r.2 <= 0 || r.3 <= 0 {
@@ -363,6 +513,59 @@ pub fn mark() -> HICON {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backdrop_preserves_foreground_and_only_copies_dirty_rows() {
+        unsafe {
+            let screen = GetDC(null_mut());
+            let src = Buffer::new(screen, 96, 96, 96, true);
+            let target = Buffer::new(screen, 96, 96, 96, false);
+            ReleaseDC(null_mut(), screen);
+            assert!(!target.has_alpha());
+            if !src.has_alpha() {
+                return; // A lower depth display uses the opaque path.
+            }
+            let full = R(0, 0, 96, 96);
+            target.fill(full, 0x010203);
+            src.background(full, 0x0d1210, 30);
+            src.background(R(0, 68, 96, 28), 0x111814, 44);
+            src.fill(R(5, 10, 10, 10), 0x000000);
+            src.label(R(15, 15, 78, 25), "Song", 14, 0xffffff);
+            let art = Bitmap {
+                width: 4,
+                pixels: [0x51, 0x32, 0x19, 0].repeat(16),
+            };
+            src.bitmap(R(20, 42, 4, 4), &art);
+            src.bitmap(R(32, 42, 12, 12), &art);
+            src.present(target.dc, R(3, 7, 90, 80).physical(96));
+            let mut pixels = [0_u32; 96 * 96];
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = 96;
+            info.bmiHeader.biHeight = -96;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            SelectObject(target.dc, target.previous);
+            let lines = GetDIBits(
+                target.dc,
+                target.bitmap,
+                0,
+                96,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            assert_eq!(lines, 96);
+            let at = |x: usize, y: usize| pixels[y * 96 + x];
+            assert_eq!(at(3, 7), 0x4d030504);
+            assert_eq!(at(12, 12), 0xff000000);
+            assert_eq!(at(21, 43), 0xff193251);
+            assert_eq!(at(37, 48), 0xff193251);
+            assert!(pixels[20 * 96..40 * 96].contains(&0xffffffff));
+            assert_eq!(at(42, 86), 0x70070a08);
+            assert_eq!(at(42, 87), 0x00010203);
+            assert_eq!(at(2, 7), 0x00010203);
+        }
+    }
 
     #[test]
     fn custom_colors_override_only_the_supplied_tokens() {
