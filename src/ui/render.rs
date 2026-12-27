@@ -15,7 +15,7 @@ const SEARCH: u16 = 0xe721;
 const MUSIC: u16 = 0xec4f;
 const LYRICS: u16 = 0xe8bd;
 const QUEUE: u16 = 0xe8fd;
-const HEART: u16 = 0xeb51;
+const ADD: u16 = 0xe710;
 const PLAY: u16 = 0xe768;
 const MORE: u16 = 0xe712;
 
@@ -56,8 +56,7 @@ pub enum Act {
     Autoplay,
     Queue(usize),
     Drop(usize),
-    Rate(i8),
-    Radio,
+    Current(SongAction),
     Jump(u64),
     Song(SongAction),
     Dismiss,
@@ -227,7 +226,13 @@ impl Frame<'_> {
             self.label(R(56, 0, 124, TOP), "PearLite", 19, p.text)
         }
         for (x, enabled, ch, act, tip) in [
-            (s + 16, a.history.can_back(), 0xe76b, Act::Back, "Back"),
+            (
+                s + 16,
+                a.history.can_back() || a.add_song.is_some(),
+                0xe76b,
+                Act::Back,
+                "Back",
+            ),
             (
                 s + 48,
                 a.history.can_forward(),
@@ -360,14 +365,13 @@ impl Frame<'_> {
                 13,
                 p.soft,
             );
-            let rating = a.rating(&s);
             self.button(
                 R(left - 47, y + 29, 34, 34),
-                if rating == 1 { 0xeb52 } else { HEART },
+                ADD,
                 17,
-                Act::Rate(1),
-                "Like",
-                rating == 1,
+                Act::Current(SongAction::Add),
+                "Add to playlist",
+                false,
             )
         } else {
             self.rounded(R(20, y + 18, 56, 56), 4, p.hover);
@@ -660,8 +664,8 @@ impl Frame<'_> {
             )
         }
         y += if offset > 0 { 109 } else { 53 };
-        if let Some(song) = &a.add_song {
-            self.text(R(x, y, w - 96, 34), &song.title, 14, p.soft);
+        if let Some(picker) = &a.add_song {
+            self.text(R(x, y, w - 96, 34), &picker.song.title, 14, p.soft);
             self.action(R(x + w - 87, y, 86, 32), "Cancel", Act::Back, false);
             y += 52;
         } else if let View::Library(_) = v {
@@ -880,31 +884,15 @@ impl Frame<'_> {
         );
         let sy = y + side + 92;
         self.button(
-            R(mid - 90, sy, 38, 38),
-            0xe8e0,
-            18,
-            Act::Rate(-1),
-            "Dislike",
-            a.rating(&s) == -1,
-        );
-        self.button(
-            R(mid - 42, sy, 38, 38),
-            if a.rating(&s) == 1 { 0xeb52 } else { HEART },
-            18,
-            Act::Rate(1),
-            "Like",
-            a.rating(&s) == 1,
-        );
-        self.button(
-            R(mid + 6, sy, 38, 38),
+            R(mid - 43, sy, 38, 38),
             0xe93e,
             18,
-            Act::Radio,
+            Act::Current(SongAction::Radio),
             "Start radio",
             false,
         );
         self.button(
-            R(mid + 54, sy, 38, 38),
+            R(mid + 5, sy, 38, 38),
             MORE,
             17,
             Act::Menu(CURRENT),
@@ -1166,28 +1154,12 @@ impl Frame<'_> {
         }
         y + 32 + a.scroll - (self.h - BAR)
     }
-    fn menu(&mut self, a: &App, (x, y, song, can_remove): &Menu) {
+    fn menu(&mut self, (x, y, _, can_remove): &Menu) {
         use SongAction::*;
         let mut items = vec![
             (Next, "Play next"),
             (Append, "Add to queue"),
             (Radio, "Start radio"),
-            (
-                Like,
-                if a.rating(song) == 1 {
-                    "Remove like"
-                } else {
-                    "Like"
-                },
-            ),
-            (
-                Dislike,
-                if a.rating(song) == -1 {
-                    "Remove dislike"
-                } else {
-                    "Dislike"
-                },
-            ),
             (Add, "Add to playlist"),
         ];
         if *can_remove {
@@ -1242,7 +1214,7 @@ impl Frame<'_> {
             self.center(r.inset(5), msg, 13, p.bg)
         }
         if let Some(menu) = menu {
-            self.menu(a, menu)
+            self.menu(menu)
         } else if tip
             && let Some(hit) = self.hits.iter().rev().find(|t| t.r.has(self.mouse))
             && !hit.tip.is_empty()

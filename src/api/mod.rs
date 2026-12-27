@@ -153,16 +153,6 @@ impl Api {
         Ok(songs)
     }
 
-    pub fn rate(&self, id: &str, value: i8) -> Result<()> {
-        ensure!(self.session.is_some(), "Sign in first.");
-        let route = match value {
-            1 => "like/like",
-            -1 => "like/dislike",
-            _ => "like/removelike",
-        };
-        self.request(route, json!({"target":{"videoId":id}}))?;
-        Ok(())
-    }
     pub fn edit(&self, playlist: &str, video: &str, remove_set_id: Option<&str>) -> Result<()> {
         ensure!(self.session.is_some(), "Sign in first.");
         let action = if let Some(set) = remove_set_id {

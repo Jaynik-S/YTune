@@ -156,11 +156,6 @@ fn parse_item(row: &V) -> Option<Item> {
         .as_str()
         .or_else(|| row["playlistSetVideoId"].as_str())
         .map(Into::into);
-    item.rating = match find(row, "likeStatus").and_then(V::as_str) {
-        Some("LIKE") => 1,
-        Some("DISLIKE") => -1,
-        _ => 0,
-    };
     let byline = [&row["shortBylineText"], column(row, 1), &row["subtitle"]]
         .into_iter()
         .map(text)

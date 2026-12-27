@@ -5,7 +5,7 @@ mod window;
 pub use window::run;
 
 use crate::{
-    app::{App, Event, SongAction},
+    app::{App, Event},
     config::{Settings, Window},
     model::*,
 };
@@ -408,16 +408,9 @@ impl Host {
                 self.app.deck.queue.remove(i);
                 self.app.prefetch()
             }
-            Rate(_) | Radio => {
+            Current(cmd) => {
                 if let Some(song) = self.app.deck.queue.current().cloned() {
-                    self.app.song_action(
-                        song,
-                        match act {
-                            Radio => SongAction::Radio,
-                            Rate(1) => SongAction::Like,
-                            _ => SongAction::Dislike,
-                        },
-                    )?
+                    self.app.song_action(song, cmd)?
                 }
             }
             Jump(ms) => self.app.seek(ms)?,

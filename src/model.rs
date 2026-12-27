@@ -22,7 +22,6 @@ pub struct Item {
     pub seconds: u32,
     pub params: String,
     pub set_id: Option<String>,
-    pub rating: i8,
 }
 impl Item {
     pub fn song(&self) -> bool {

@@ -25,7 +25,6 @@ pub enum Event {
     Art(Loaded),
     Player(PlayerEvent),
     Words(u64, String, Result<Lyrics>),
-    Rated(u64, String, i8, Result<()>),
     Edited(u64, bool, Result<()>),
     Updated(Result<()>),
     Import(u64, bool, Result<Option<Vec<u8>>>),
@@ -39,10 +38,13 @@ pub enum SongAction {
     Next,
     Append,
     Radio,
-    Like,
-    Dislike,
     Add,
     Remove,
+}
+
+pub struct PlaylistPick {
+    pub song: Item,
+    previous_scroll: Option<i32>,
 }
 
 pub struct App {
@@ -59,14 +61,13 @@ pub struct App {
     pub carousel: HashMap<usize, usize>,
     pub notice: Option<(Instant, String)>,
     pub volume_hud: Option<Instant>,
-    pub add_song: Option<Item>,
+    pub add_song: Option<PlaylistPick>,
     pub updating: bool,
     pub importing: bool,
     pub resolver_path: Option<PathBuf>,
     pub deck: Deck,
     pub lyrics: VecDeque<(String, Option<Lyrics>)>,
     pub fetching: Option<String>,
-    pub ratings: HashMap<String, i8>,
     pub epoch: u64,
     request: u64,
     cached: VecDeque<(Instant, View, Page)>,
@@ -98,7 +99,6 @@ impl App {
             deck: Deck::default(),
             lyrics: VecDeque::new(),
             fetching: None,
-            ratings: HashMap::new(),
             epoch: 0,
             request: 0,
             cached: VecDeque::new(),
@@ -135,7 +135,6 @@ impl App {
         self.deck = Deck::default();
         self.fetching = None;
         self.lyrics.clear();
-        self.ratings.clear();
         self.history = History::new(self.cfg.homepage);
         self.cached.clear();
         self.add_song = None;
@@ -157,7 +156,12 @@ impl App {
         self.open_view();
     }
     pub fn history(&mut self, forward: bool) {
-        self.add_song = None;
+        if let Some(scroll) = self.add_song.take().and_then(|p| p.previous_scroll)
+            && !forward
+        {
+            self.scroll = scroll;
+            return;
+        }
         if self.history.go(forward) {
             self.open_view()
         }
@@ -220,9 +224,9 @@ impl App {
         let Some(item) = self.row(index).cloned() else {
             return Ok(());
         };
-        if let Some(song) = self.add_song.clone() {
+        if let Some(picker) = &self.add_song {
             if item.kind == Kind::Playlist {
-                self.edit(&item.id, &song, None);
+                self.edit(&item.id, &picker.song, None);
                 self.history(false);
             }
         } else if item.song() {
@@ -234,7 +238,7 @@ impl App {
         }
         Ok(())
     }
-    fn edit(&mut self, playlist: &str, song: &Item, set_id: Option<String>) {
+    fn edit(&self, playlist: &str, song: &Item, set_id: Option<String>) {
         let (api, epoch, pl, id) = (
             self.api.clone(),
             self.epoch,
@@ -248,9 +252,6 @@ impl App {
                 api.edit(&pl, &id, set_id.as_deref()),
             )
         });
-    }
-    pub fn rating(&self, s: &Item) -> i8 {
-        self.ratings.get(&s.id).copied().unwrap_or(s.rating)
     }
     pub fn song_action(&mut self, song: Item, action: SongAction) -> Result<()> {
         use SongAction::*;
@@ -272,23 +273,23 @@ impl App {
                 self.visit(View::Settings);
                 self.notify("Import cookies to use your account.")
             }
-            Like | Dislike => {
-                let value = if action == Like { 1 } else { -1 };
-                let value = if self.rating(&song) == value {
-                    0
-                } else {
-                    value
-                };
-                let (api, epoch) = (self.api.clone(), self.epoch);
-                work(self.send.clone(), move || {
-                    let res = api.rate(&song.id, value);
-                    Event::Rated(epoch, song.id, value, res)
-                })
-            }
             Add => {
-                self.history.visit(View::Library(Kind::Playlist));
-                self.open_view();
-                self.add_song = Some(song);
+                // Opening the picker from Playlists reuses the page, so Cancel
+                // should dismiss it in place without consuming a history entry.
+                let playlists = View::Library(Kind::Playlist);
+                let previous_scroll = if let Some(picker) = &self.add_song {
+                    picker.previous_scroll
+                } else if self.history.current == playlists {
+                    Some(self.scroll)
+                } else {
+                    self.visit(playlists);
+                    None
+                };
+                self.scroll = 0;
+                self.add_song = Some(PlaylistPick {
+                    song,
+                    previous_scroll,
+                });
             }
             Remove => {
                 let View::Detail(pl) = &self.history.current else {
@@ -386,19 +387,6 @@ impl App {
                 self.lyrics.push_front((id, res.ok()));
                 self.lyrics.truncate(40);
             }
-            Event::Rated(epoch, id, value, res) if epoch == self.epoch => {
-                res?;
-                self.ratings.insert(id, value);
-                self.cached.clear();
-                self.notify(match value {
-                    1 => "Liked song",
-                    -1 => "Disliked song",
-                    _ => "Rating removed",
-                });
-                if matches!(self.history.current, View::Library(Kind::Song)) {
-                    self.load(false)
-                }
-            }
             Event::Edited(epoch, removed, res) if epoch == self.epoch => {
                 res?;
                 self.cached.clear();
@@ -459,5 +447,35 @@ mod tests {
         assert!(!app.history.can_back());
         assert!(!app.loading);
         assert_eq!(app.request, 1);
+    }
+
+    #[test]
+    fn playlist_picker_uses_sign_in_and_returns_to_its_origin() {
+        let mut app = library_app();
+        let song = Item {
+            id: "track".into(),
+            ..Item::default()
+        };
+        app.song_action(song.clone(), SongAction::Add).unwrap();
+        assert_eq!(app.history.current, View::Settings);
+        assert!(app.add_song.is_none());
+        app.history(false);
+        app.api.session = Some(Arc::new(Session::parse("SAPISID=fixture").unwrap()));
+        app.scroll = 110;
+        app.song_action(song.clone(), SongAction::Add).unwrap();
+        assert_eq!(app.add_song.as_ref().unwrap().song.id, song.id);
+        app.history(false);
+        assert!(app.add_song.is_none());
+        assert_eq!(app.scroll, 110);
+        assert!(!app.loading);
+
+        app.cached
+            .push_back((Instant::now(), app.history.current.clone(), Page::default()));
+        app.visit(View::Playing);
+        app.song_action(song, SongAction::Add).unwrap();
+        assert_eq!(app.history.current, View::Library(Kind::Playlist));
+        app.history(false);
+        assert_eq!(app.history.current, View::Playing);
+        assert!(app.add_song.is_none());
     }
 }
