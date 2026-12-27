@@ -1,6 +1,7 @@
 use super::draw::*;
 use crate::{
     app::{App, SongAction},
+    art::Art,
     config::{Homepage, Repeat},
     model::*,
 };
@@ -9,6 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
 
 pub const TOP: i32 = 58;
 pub const BAR: i32 = 92;
+const GUTTER: i32 = 32;
 pub const CURRENT: usize = usize::MAX;
 pub const HOME: u16 = 0xe80f;
 const SEARCH: u16 = 0xe721;
@@ -27,7 +29,7 @@ pub fn search(w: i32) -> R {
     R(x, 12, (w - x - 260).clamp(192, 440), 34)
 }
 pub fn volume_area(w: i32, h: i32) -> R {
-    R(w - 178, h - BAR + 17, 166, 58)
+    R(w - 186, h - BAR / 2 - 28, 170, 56)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,10 +148,9 @@ impl Frame<'_> {
             p.hover
         };
         self.rounded(r, 5, bg);
-        self.center(r, label, 13, if primary { p.ink } else { p.text });
+        self.center(r, label, 14, if primary { p.ink } else { p.text });
     }
-    fn cover(&self, app: &mut App, r: R, src: &str) {
-        let large = r.2 > 120 && matches!(app.history.current, View::Playing | View::Lyrics);
+    fn cover(&self, art: &mut Art, r: R, src: &str, large: bool) {
         let size = if large {
             384
         } else if r.2 <= 64 {
@@ -159,7 +160,7 @@ impl Frame<'_> {
         } else {
             208
         };
-        if let Some(bitmap) = app.art.get(src, size) {
+        if let Some(bitmap) = art.get(src, size) {
             self.bitmap(r, bitmap)
         } else {
             self.rounded(r, 4, self.p.hover);
@@ -196,7 +197,7 @@ impl Frame<'_> {
         };
         self.icon(R(13, y, 42, 38), glyph, 17, c);
         if w > 90 {
-            self.label(R(56, y, w - 74, 38), label, 14, c)
+            self.label(R(56, y, w - 72, 38), label, 15, c)
         }
     }
     fn chrome(&mut self, a: &App) {
@@ -321,15 +322,9 @@ impl Frame<'_> {
             "Now playing",
             MUSIC,
             View::Playing,
-            matches!(v, View::Playing),
+            matches!(v, View::Playing) || a.panel_collapsed,
         );
-        self.nav(
-            324,
-            "Lyrics",
-            LYRICS,
-            View::Lyrics,
-            matches!(v, View::Lyrics),
-        );
+        self.nav(324, "Lyrics", LYRICS, View::Lyrics, a.lyrics_visible());
         self.nav(
             h - BAR - 56,
             "Settings",
@@ -338,69 +333,75 @@ impl Frame<'_> {
             matches!(v, View::Settings),
         );
     }
+    fn metadata(&self, r: R, title: &str, subtitle: &str, color: u32) {
+        if subtitle.is_empty() {
+            self.label(r, title, 15, color);
+        } else {
+            let cy = r.1 + r.3 / 2;
+            self.label(R(r.0, cy - 23, r.2, 23), title, 15, color);
+            self.text(R(r.0, cy, r.2, 21), subtitle, 13, self.p.soft);
+        }
+    }
+
     pub(super) fn player(&mut self, a: &mut App) {
         let (w, y, p) = (self.w, self.h - BAR, self.p);
         self.fill(R(0, y, w, BAR), p.surface);
         self.fill(R(0, y, w, 1), p.line);
         let mid = w / 2;
-        let span = (w / 3).min(492);
+        let cy = y + BAR / 2;
+        // Keep room for both side groups at the minimum window width.
+        let span = (w / 3).min(w - 572).clamp(234, 520);
         let left = mid - span / 2;
-        let info = R(16, y + 14, left - 65, 64);
-        let playing = a.deck.playing;
-        if let Some(s) = a.deck.queue.current().cloned() {
-            self.cover(a, R(20, y + 18, 56, 56), &s.art);
-            self.hit(info, Act::Go(View::Playing), "Now playing");
-            self.label(R(88, y + 21, left - 145, 25), &s.title, 14, p.text);
-            self.text(
-                R(88, y + 45, left - 145, 22),
-                if a.deck.loading {
-                    "Opening audio…"
-                } else {
-                    &s.subtitle
-                },
-                13,
-                p.soft,
+        let compact = w < 960;
+        let pad = if compact { 16 } else { 20 };
+        let size = if compact { 48 } else { 52 };
+        let art = R(pad, cy - size / 2, size, size);
+        let x = pad + size + 12;
+        let add = R(left.min(430) - 46, cy - 18, 36, 36);
+        let (title, subtitle) = if let Some(song) = a.deck.queue.current() {
+            self.cover(&mut a.art, art, &song.art, false);
+            self.hit(
+                R(pad, cy - 28, add.0 - pad, 56),
+                Act::Go(View::Playing),
+                "Now playing",
             );
             self.button(
-                R(left - 47, y + 29, 34, 34),
+                add,
                 ADD,
-                17,
+                16,
                 Act::Current(SongAction::Add),
                 "Add to playlist",
                 false,
+            );
+            (
+                song.title.as_str(),
+                if a.deck.loading {
+                    "Opening audio…"
+                } else {
+                    song.subtitle.as_str()
+                },
             )
         } else {
-            self.rounded(R(20, y + 18, 56, 56), 4, p.hover);
-            self.icon(R(20, y + 18, 56, 56), MUSIC, 22, p.soft);
-            self.label(R(88, y + 22, left - 96, 24), "Nothing playing", 14, p.text);
-            self.text(R(88, y + 46, left - 96, 21), "Choose a song", 13, p.soft);
-        }
+            self.rounded(art, 4, p.hover);
+            self.icon(art, MUSIC, 20, p.soft);
+            ("Nothing playing", "Choose a song")
+        };
+        self.metadata(R(x, y, add.0 - x - 6, BAR), title, subtitle, p.text);
+
+        let controls = cy - 15;
+        let button = |dx| R(mid + dx - 18, controls - 18, 36, 36);
         self.button(
-            R(mid - 114, y + 11, 34, 34),
+            button(-96),
             0xe8b1,
             16,
             Act::Shuffle,
             "Shuffle",
             a.cfg.shuffle,
         );
+        self.button(button(-50), 0xe892, 17, Act::Prev, "Previous", false);
+        self.button(button(50), 0xe893, 17, Act::Next, "Next", false);
         self.button(
-            R(mid - 69, y + 10, 36, 36),
-            0xe892,
-            17,
-            Act::Prev,
-            "Previous",
-            false,
-        );
-        self.button(
-            R(mid + 33, y + 10, 36, 36),
-            0xe893,
-            17,
-            Act::Next,
-            "Next",
-            false,
-        );
-        self.button(
-            R(mid + 80, y + 11, 34, 34),
+            button(96),
             if a.cfg.repeat == Repeat::One {
                 0xe8ed
             } else {
@@ -415,13 +416,14 @@ impl Frame<'_> {
             },
             a.cfg.repeat != Repeat::Off,
         );
-        let r = R(mid - 19, y + 9, 38, 38);
+        let playing = a.deck.playing;
+        let r = R(mid - 20, controls - 20, 40, 40);
         let over = self.hit(r, Act::Toggle, if playing { "Pause" } else { "Play" });
-        self.rounded(r, 19, if over { p.accent } else { p.text });
+        self.rounded(r, 20, if over { p.accent } else { p.text });
         self.icon(
-            R(r.0 + if playing { 0 } else { 1 }, r.1, 38, 38),
+            R(r.0 + i32::from(!playing), r.1, r.2, r.3),
             if playing { 0xe769 } else { PLAY },
-            16,
+            17,
             p.ink,
         );
         let duration = a.deck.duration();
@@ -429,56 +431,65 @@ impl Frame<'_> {
             .seek_preview
             .unwrap_or_else(|| a.deck.position() as f64 / duration.max(1) as f64)
             .clamp(0., 1.);
-        self.text(
-            R(left, y + 53, 48, 22),
-            &clock((frac * duration as f64 / 1000.) as u32),
-            12,
-            p.soft,
-        );
+        let timeline = cy + 22;
+        let total = clock((duration / 1000) as u32);
+        // Reserve equal space for both clocks, including three-digit minutes.
+        let time_width = (total.len() as i32 * 8 + 2).max(36);
+        let inset = time_width + 10;
         self.right(
-            R(left + span - 48, y + 53, 48, 22),
-            &clock((duration / 1000) as u32),
-            12,
+            R(left, timeline - 11, time_width, 22),
+            &clock((frac * duration as f64 / 1000.) as u32),
+            13,
             p.soft,
         );
-        self.slider(R(left + 44, y + 54, span - 88, 20), frac, Act::Seek, false);
-        if w >= 940 {
-            self.button(
-                R(w - 258, y + 29, 34, 34),
-                LYRICS,
-                17,
-                Act::Go(View::Lyrics),
-                "Lyrics",
-                a.lyrics_visible(),
-            );
-            self.button(
-                R(w - 220, y + 29, 34, 34),
-                QUEUE,
-                17,
-                Act::Go(View::Playing),
-                "Up next",
-                a.history.current == View::Playing && !a.panel_collapsed,
-            );
-        }
+        self.text(
+            R(left + span - time_width, timeline - 11, time_width, 22),
+            &total,
+            13,
+            p.soft,
+        );
+        self.slider(
+            R(left + inset, timeline - 10, span - 2 * inset, 20),
+            frac,
+            Act::Seek,
+            false,
+        );
+
+        let volume = volume_area(w, self.h);
+        let tool = |dx| R(volume.0 + dx, cy - 18, 36, 36);
+        self.button(
+            tool(-84),
+            LYRICS,
+            17,
+            Act::Go(View::Lyrics),
+            "Lyrics",
+            a.lyrics_visible(),
+        );
+        self.button(
+            tool(-44),
+            QUEUE,
+            17,
+            Act::Go(View::Playing),
+            "Up next",
+            a.history.current == View::Playing && !a.panel_collapsed,
+        );
         let vol = a.cfg.volume;
         self.button(
-            R(w - 178, y + 29, 34, 34),
+            tool(0),
             if vol == 0 { 0xe74f } else { 0xe767 },
             17,
             Act::Mute,
             "Mute",
             false,
         );
-        self.slider(
-            R(w - 138, y + 36, 77, 20),
-            vol as f64 / 100.,
-            Act::Volume,
-            true,
-        );
-        self.right(R(w - 60, y + 33, 43, 26), &format!("{vol}%"), 12, p.soft);
+        let slider = R(volume.0 + 42, cy - 10, 78, 20);
+        self.slider(slider, vol as f64 / 100., Act::Volume, true);
+        let percent = format!("{vol}%");
+        self.right(R(w - 60, cy - 11, 40, 22), &percent, 13, p.soft);
         if a.volume_hud.is_some() {
-            self.rounded(R(w - 139, y - 43, 78, 32), 5, p.text);
-            self.center(R(w - 139, y - 43, 78, 32), &format!("{vol}%"), 14, p.bg);
+            let hud = R(slider.0, y - 43, slider.2, 32);
+            self.rounded(hud, 5, p.text);
+            self.center(hud, &percent, 14, p.bg);
         }
     }
     fn slider(&mut self, r: R, frac: f64, a: Act, volume: bool) {
@@ -503,7 +514,7 @@ impl Frame<'_> {
             self.label(
                 R(x, y, width, 34),
                 label,
-                14,
+                15,
                 if on {
                     p.accent
                 } else if over {
@@ -528,31 +539,26 @@ impl Frame<'_> {
             self.action(R(x + (w - 144) / 2, y + 84, 144, 34), label, act, true)
         }
     }
-    fn tile(&mut self, a: &mut App, r: R, index: usize, s: &Item) {
+    fn tile(&mut self, art: &mut Art, r: R, index: usize, s: &Item) {
         let p = self.p;
         let over = self.hit(r, Act::Row(index), "");
         let R(x, y, w, _) = r;
-        self.cover(a, R(x, y, w, w), &s.art);
+        self.cover(art, R(x, y, w, w), &s.art, false);
         if over && s.song() {
             self.rounded(R(x + w - 44, y + w - 44, 34, 34), 17, p.accent);
             self.icon(R(x + w - 43, y + w - 44, 34, 34), PLAY, 15, p.ink)
         }
         self.label(
-            R(x, y + w + 9, w, 21),
+            R(x, y + w + 8, w, 23),
             &s.title,
-            14,
+            15,
             if over { p.accent } else { p.text },
         );
-        self.text(R(x, y + w + 31, w, 19), &s.subtitle, 13, p.soft)
+        self.text(R(x, y + w + 31, w, 21), &s.subtitle, 13, p.soft)
     }
-    fn track(&mut self, a: &mut App, r: R, i: usize, s: &Item, queue: bool) {
+    fn track(&mut self, art: &mut Art, r: R, i: usize, s: &Item, queue: bool, current: bool) {
         let p = self.p;
         let R(x, y, w, h) = r;
-        let current = if queue {
-            i == a.deck.queue.cursor
-        } else {
-            a.deck.queue.current().is_some_and(|v| v.id == s.id)
-        };
         let over = self.hit(r, if queue { Act::Queue(i) } else { Act::Row(i) }, "");
         if over || current {
             self.rounded(
@@ -568,26 +574,27 @@ impl Frame<'_> {
         if over && s.song() {
             self.icon(R(x + 7, y, 40, h), PLAY, 17, p.accent)
         } else {
-            self.cover(a, R(x + 7, y + (h - 40) / 2, 40, 40), &s.art)
+            self.cover(art, R(x + 7, y + (h - 40) / 2, 40, 40), &s.art, false)
         }
-        let desc = if !queue && w > 660 && s.song() {
+        let desc = if !s.song() {
+            w - 108
+        } else if !queue && w > 660 {
             w / 2 - 62
         } else {
-            w - 168
+            w - 166
         };
-        self.label(
-            R(x + 60, y + 6, desc, 22),
+        self.metadata(
+            R(x + 60, y, desc, h),
             &s.title,
-            14,
+            &s.subtitle,
             if current || over { p.accent } else { p.text },
         );
-        self.text(R(x + 60, y + 28, desc, 19), &s.subtitle, 12, p.soft);
         if s.song() {
             if !queue && w > 660 {
                 self.text(R(x + w / 2 + 12, y, w / 2 - 170, h), &s.album, 13, p.soft)
             }
             if s.seconds > 0 {
-                self.right(R(x + w - 103, y, 53, h), &clock(s.seconds), 12, p.soft)
+                self.right(R(x + w - 103, y, 53, h), &clock(s.seconds), 13, p.soft)
             }
             if queue && !current {
                 self.button(
@@ -614,8 +621,8 @@ impl Frame<'_> {
     }
 
     fn browse(&mut self, a: &mut App) -> i32 {
-        let (x, p) = (rail(self.w) + 32, self.p);
-        let w = self.w - x - 32;
+        let (x, p) = (rail(self.w) + GUTTER, self.p);
+        let w = self.w - x - GUTTER;
         let v = a.history.current.clone();
         let mut y = TOP + 24 - a.scroll;
         let heading = match &v {
@@ -637,7 +644,7 @@ impl Frame<'_> {
             && !item.art.is_empty()
         {
             if y + 98 >= TOP {
-                self.cover(a, R(x, y, 94, 94), &item.art)
+                self.cover(&mut a.art, R(x, y, 94, 94), &item.art, false)
             }
             offset = 114;
             self.text(
@@ -766,19 +773,17 @@ impl Frame<'_> {
                 let count = if sliding { cols } else { n };
                 for j in 0..count {
                     let row = j / cols;
-                    let cy = y + row as i32 * (size + 69);
+                    let cy = y + row as i32 * (size + 72);
                     if cy + size + 55 < TOP || cy >= self.h - BAR {
                         continue;
                     }
-                    let r = R(x + (j % cols) as i32 * (size + 16), cy, size, size + 51);
-                    let item = a.page.shelves[group].items[first + j].clone();
-                    self.tile(a, r, base + first + j, &item);
+                    let r = R(x + (j % cols) as i32 * (size + 16), cy, size, size + 52);
+                    self.tile(&mut a.art, r, base + first + j, &shelf.items[first + j]);
                 }
-                y += count.div_ceil(cols) as i32 * (size + 69);
+                y += count.div_ceil(cols) as i32 * (size + 72);
             } else {
-                for j in 0..n {
+                for (j, s) in shelf.items.iter().enumerate() {
                     if y + 55 >= TOP && y < self.h - BAR {
-                        let s = a.page.shelves[group].items[j].clone();
                         if s.kind == Kind::Collection {
                             let r = R(x, y, w, 44);
                             let over = self.hit(r, Act::Row(base + j), "");
@@ -786,7 +791,15 @@ impl Frame<'_> {
                             self.label(R(x + 18, y, w - 60, 44), &s.title, 14, p.text);
                             self.icon(R(x + w - 41, y, 30, 44), 0xe76c, 13, p.soft)
                         } else {
-                            self.track(a, R(x - 5, y, w + 10, 55), base + j, &s, false)
+                            let current = a.deck.queue.current().is_some_and(|v| v.id == s.id);
+                            self.track(
+                                &mut a.art,
+                                R(x - 7, y, w + 14, 55),
+                                base + j,
+                                s,
+                                false,
+                                current,
+                            )
                         }
                     }
                     y += 55;
@@ -846,7 +859,7 @@ impl Frame<'_> {
         let left = rail(self.w);
         let avail = self.w - left;
         let area = self.h - TOP - BAR;
-        let Some(s) = a.deck.queue.current().cloned() else {
+        let Some(s) = a.deck.queue.current() else {
             self.empty(
                 TOP + area / 3,
                 "Nothing playing",
@@ -862,21 +875,21 @@ impl Frame<'_> {
         };
         let side = (split - left - 70).min(area - 210).clamp(140, 410);
         let mid = (left + split) / 2;
-        let y = TOP + ((area - side - 158) / 2).max(25);
-        self.cover(a, R(mid - side / 2, y, side, side), &s.art);
+        let y = TOP + ((area - side - 126) / 2).max(24);
+        self.cover(&mut a.art, R(mid - side / 2, y, side, side), &s.art, true);
         self.center(
-            R(left + 12, y + side + 18, split - left - 24, 33),
+            R(left + 20, y + side + 16, split - left - 40, 32),
             &s.title,
             20,
             p.text,
         );
         self.center(
-            R(left + 12, y + side + 52, split - left - 24, 24),
+            R(left + 20, y + side + 48, split - left - 40, 24),
             &s.subtitle,
             14,
             p.soft,
         );
-        let sy = y + side + 92;
+        let sy = y + side + 84;
         self.button(
             R(mid - 43, sy, 38, 38),
             0xe93e,
@@ -995,13 +1008,14 @@ impl Frame<'_> {
             let n = a.deck.queue.iter().count();
             let first = (a.scroll / 55).max(0) as usize;
             for i in first..n.min(first + (h / 55) as usize + 2) {
-                if let Some(s) = a.deck.queue.at(i).cloned() {
+                if let Some(s) = a.deck.queue.at(i) {
                     self.track(
-                        a,
-                        R(x - 4, top + i as i32 * 55 - a.scroll, w + 8, 55),
+                        &mut a.art,
+                        R(x - 7, top + i as i32 * 55 - a.scroll, w + 14, 55),
                         i,
-                        &s,
+                        s,
                         true,
+                        i == a.deck.queue.cursor,
                     )
                 }
             }
@@ -1029,8 +1043,8 @@ impl Frame<'_> {
         )
     }
     fn settings(&mut self, a: &App) -> i32 {
-        let x = rail(self.w) + 36;
-        let w = (self.w - x - 36).min(860);
+        let x = rail(self.w) + GUTTER;
+        let w = (self.w - x - GUTTER).min(860);
         let p = self.p;
         let end = x + w;
         let mut y = TOP + 24 - a.scroll;
@@ -1069,11 +1083,14 @@ impl Frame<'_> {
                 14,
                 p.text,
             );
-            self.text(R(x,y+26,w,25),"Import a Netscape cookies.txt export, or copy the Cookie request header in DevTools.",13,p.soft);
+            self.text(R(x, y + 25, w, 25),
+                "Import a Netscape cookies.txt export, or copy the Cookie request header in DevTools.",
+                14,
+                p.soft,);
             self.text(
                 R(x, y + 50, w, 25),
                 "Keep it private. PearLite encrypts the saved copy for this Windows account.",
-                13,
+                14,
                 p.soft,
             );
             y += 90;

@@ -568,7 +568,7 @@ impl Host {
                     unsafe {
                         SetTimer(self.hwnd, LYRICS, 3800, None);
                     }
-                } else {
+                } else if !self.app.panel_collapsed {
                     self.app.scroll = (self.app.scroll - steps * 94).clamp(0, self.max_scroll)
                 }
             }
@@ -631,7 +631,9 @@ impl Host {
                     pos + 5000
                 })
             }
-            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END => {
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END
+                if !self.app.panel_collapsed =>
+            {
                 let delta = match key {
                     VK_UP => -55,
                     VK_DOWN => 55,
