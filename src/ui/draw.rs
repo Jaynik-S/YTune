@@ -75,11 +75,50 @@ impl Palette {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Face {
+    Regular,
+    Semibold,
+    Emoji,
+    Icon,
+}
+
+const MAX_TEXT_UNITS: usize = 2048;
+
+impl Face {
+    fn for_text(self, text: &str) -> Self {
+        // The semibold GDI fallback thickens small pictographs. Give Windows
+        // the entire run so it can shape joiners, modifiers and mixed scripts.
+        if !text.is_ascii()
+            && text.chars().take(MAX_TEXT_UNITS).any(|ch| {
+                matches!(ch,
+                    '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' |
+                    '\u{231a}'..='\u{231b}' | '\u{23e9}'..='\u{23f3}' | '\u{23f8}'..='\u{23fa}' |
+                    '\u{2b50}' | '\u{2b55}' | '\u{fe0f}' | '\u{20e3}'
+                )
+            })
+        {
+            Self::Emoji
+        } else {
+            self
+        }
+    }
+}
+
+fn text_units(s: &str) -> Vec<u16> {
+    let mut units = Vec::with_capacity(s.len().min(MAX_TEXT_UNITS));
+    units.extend(s.encode_utf16().take(MAX_TEXT_UNITS));
+    if matches!(units.last(), Some(0xd800..=0xdbff)) {
+        units.pop();
+    }
+    units
+}
+
 pub struct Buffer {
     pub dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
-    fonts: RefCell<HashMap<(i32, i32), HFONT>>,
+    fonts: RefCell<HashMap<(i32, Face), HFONT>>,
     pub dpi: i32,
 }
 impl Buffer {
@@ -101,16 +140,17 @@ impl Buffer {
             }
         }
     }
-    pub fn font(&self, size: i32, weight: i32) -> HFONT {
+    pub fn font(&self, size: i32, face: Face) -> HFONT {
         *self
             .fonts
             .borrow_mut()
-            .entry((size, weight))
+            .entry((size, face))
             .or_insert_with(|| {
-                let face = match weight {
-                    0 => "Segoe MDL2 Assets",
-                    600 => "Segoe UI Semibold",
-                    _ => "Segoe UI",
+                let (name, weight) = match face {
+                    Face::Icon => ("Segoe MDL2 Assets", 400),
+                    Face::Regular => ("Segoe UI", 400),
+                    Face::Semibold => ("Segoe UI Semibold", 600),
+                    Face::Emoji => ("Segoe UI Emoji", 400),
                 };
                 unsafe {
                     CreateFontW(
@@ -118,7 +158,7 @@ impl Buffer {
                         0,
                         0,
                         0,
-                        if weight == 0 { 400 } else { weight },
+                        weight,
                         0,
                         0,
                         0,
@@ -127,7 +167,7 @@ impl Buffer {
                         0,
                         CLEARTYPE_QUALITY as u32,
                         0,
-                        wide(face).as_ptr(),
+                        wide(name).as_ptr(),
                     )
                 }
             })
@@ -161,13 +201,12 @@ impl Buffer {
             SelectClipRgn(self.dc, null_mut());
         }
     }
-    fn draw(&self, r: R, s: &str, size: i32, weight: i32, c: u32, align: u32) {
-        if s.is_empty() || r.2 <= 0 || r.3 <= 0 {
+    fn draw(&self, r: R, chars: &mut [u16], size: i32, face: Face, c: u32, align: u32) {
+        if chars.is_empty() || r.2 <= 0 || r.3 <= 0 {
             return;
         }
-        let mut chars: Vec<u16> = s.encode_utf16().take(2048).collect();
         unsafe {
-            SelectObject(self.dc, self.font(size, weight));
+            SelectObject(self.dc, self.font(size, face));
             SetTextColor(self.dc, win(c));
             DrawTextW(
                 self.dc,
@@ -178,30 +217,31 @@ impl Buffer {
             );
         }
     }
+    fn line(&self, r: R, s: &str, size: i32, face: Face, c: u32, align: u32) {
+        self.draw(r, &mut text_units(s), size, face.for_text(s), c, align)
+    }
     pub fn text(&self, r: R, s: &str, size: i32, c: u32) {
-        self.draw(r, s, size, 400, c, DT_LEFT)
+        self.line(r, s, size, Face::Regular, c, DT_LEFT)
     }
     pub fn label(&self, r: R, s: &str, size: i32, c: u32) {
-        self.draw(r, s, size, 600, c, DT_LEFT)
+        self.line(r, s, size, Face::Semibold, c, DT_LEFT)
     }
     pub fn center(&self, r: R, s: &str, size: i32, c: u32) {
-        self.draw(r, s, size, 600, c, DT_CENTER)
+        self.line(r, s, size, Face::Semibold, c, DT_CENTER)
     }
     pub fn right(&self, r: R, s: &str, size: i32, c: u32) {
-        self.draw(r, s, size, 400, c, DT_RIGHT)
+        self.line(r, s, size, Face::Regular, c, DT_RIGHT)
     }
     pub fn icon(&self, r: R, ch: u16, size: i32, c: u32) {
-        if let Some(ch) = char::from_u32(ch as u32) {
-            self.draw(r, &ch.to_string(), size, 0, c, DT_CENTER)
-        }
+        self.draw(r, &mut [ch], size, Face::Icon, c, DT_CENTER)
     }
     pub fn lyric(&self, r: R, s: &str, size: i32, c: u32) {
-        let mut chars: Vec<u16> = s.encode_utf16().take(2048).collect();
+        let mut chars = text_units(s);
         let mut bounds = r.physical(self.dpi);
         let mut measured = bounds;
         let flags = DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL;
         unsafe {
-            SelectObject(self.dc, self.font(size, 600));
+            SelectObject(self.dc, self.font(size, Face::Semibold.for_text(s)));
             SetTextColor(self.dc, win(c));
             DrawTextW(
                 self.dc,
@@ -306,5 +346,23 @@ pub fn mark() -> HICON {
         DeleteObject(color);
         DeleteObject(mask);
         icon
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emoji_fallback_preserves_combined_sequences_and_other_scripts() {
+        for name in ["Rock 🎧", "🧑🏽‍🚀", "Chill ❤️", "⭐", "1️⃣"] {
+            assert_eq!(Face::Semibold.for_text(name), Face::Emoji);
+            assert_eq!(String::from_utf16(&text_units(name)).unwrap(), name);
+        }
+        for name in ["Up next", "Café", "रात", "夜の音楽"] {
+            assert_eq!(Face::Semibold.for_text(name), Face::Semibold);
+        }
+        let long = format!("{}🌙", "a".repeat(2047));
+        assert_eq!(text_units(&long).len(), 2047);
     }
 }

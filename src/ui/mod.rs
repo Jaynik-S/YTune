@@ -198,7 +198,7 @@ impl Host {
                         px(self.h, self.dpi) + 2,
                         self.dpi,
                     );
-                    SendMessageW(self.edit, WM_SETFONT, b.font(14, 400) as usize, 1);
+                    SendMessageW(self.edit, WM_SETFONT, b.font(14, Face::Regular) as usize, 1);
                     b
                 });
                 let p = Palette::new(&self.app.cfg);
