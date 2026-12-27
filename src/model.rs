@@ -55,7 +55,6 @@ pub enum View {
     Detail(Item),
     Settings,
     Playing,
-    Queue,
     Lyrics,
 }
 impl View {
@@ -226,11 +225,11 @@ mod tests {
     fn navigate_and_branch() {
         let mut h = History::default();
         h.visit(View::Explore);
-        h.visit(View::Queue);
+        h.visit(View::Playing);
         assert!(h.go(false));
         assert_eq!(h.current, View::Explore);
         assert!(h.go(true));
-        assert_eq!(h.current, View::Queue);
+        assert_eq!(h.current, View::Playing);
         h.go(false);
         h.visit(View::Settings);
         assert!(!h.go(true));

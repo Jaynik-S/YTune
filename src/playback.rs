@@ -92,7 +92,7 @@ impl App {
         self.deck.retry = false;
         self.deck.playing = true;
         self.deck.loading = true;
-        if matches!(self.history.current, View::Queue | View::Playing) {
+        if self.history.current == View::Playing {
             self.scroll = index.saturating_sub(1) as i32 * 55
         }
         self.want_lyrics();

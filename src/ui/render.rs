@@ -54,6 +54,7 @@ pub enum Act {
     Volume,
     Mute,
     Autoplay,
+    TogglePanel,
     Queue(usize),
     Drop(usize),
     Current(SongAction),
@@ -148,11 +149,7 @@ impl Frame<'_> {
         self.center(r, label, 13, if primary { p.ink } else { p.text });
     }
     fn cover(&self, app: &mut App, r: R, src: &str) {
-        let large = r.2 > 120
-            && matches!(
-                app.history.current,
-                View::Playing | View::Queue | View::Lyrics
-            );
+        let large = r.2 > 120 && matches!(app.history.current, View::Playing | View::Lyrics);
         let size = if large {
             384
         } else if r.2 <= 64 {
@@ -326,9 +323,8 @@ impl Frame<'_> {
             View::Playing,
             matches!(v, View::Playing),
         );
-        self.nav(324, "Queue", QUEUE, View::Queue, matches!(v, View::Queue));
         self.nav(
-            366,
+            324,
             "Lyrics",
             LYRICS,
             View::Lyrics,
@@ -453,15 +449,15 @@ impl Frame<'_> {
                 17,
                 Act::Go(View::Lyrics),
                 "Lyrics",
-                matches!(a.history.current, View::Lyrics),
+                a.lyrics_visible(),
             );
             self.button(
                 R(w - 220, y + 29, 34, 34),
                 QUEUE,
                 17,
-                Act::Go(View::Queue),
-                "Queue",
-                matches!(a.history.current, View::Queue | View::Playing),
+                Act::Go(View::Playing),
+                "Up next",
+                a.history.current == View::Playing && !a.panel_collapsed,
             );
         }
         let vol = a.cfg.volume;
@@ -859,13 +855,11 @@ impl Frame<'_> {
             );
             return 0;
         };
-        let full = a.history.current == View::Playing;
-        let split = left
-            + if full {
-                (avail * 48 / 100).min(650)
-            } else {
-                (avail * 39 / 100).min(520)
-            };
+        let split = if a.panel_collapsed {
+            self.w
+        } else {
+            left + (avail * 48 / 100).min(650)
+        };
         let side = (split - left - 70).min(area - 210).clamp(140, 410);
         let mid = (left + split) / 2;
         let y = TOP + ((area - side - 158) / 2).max(25);
@@ -899,27 +893,47 @@ impl Frame<'_> {
             "Song options",
             false,
         );
+        let toggle = R(self.w - 53, TOP + 22, 34, 34);
+        if a.panel_collapsed {
+            self.button(
+                toggle,
+                0xe76b,
+                14,
+                Act::TogglePanel,
+                "Show up next and lyrics",
+                false,
+            );
+            return 0;
+        }
+        self.button(
+            toggle,
+            0xe76c,
+            14,
+            Act::TogglePanel,
+            "Hide up next and lyrics",
+            false,
+        );
         self.fill(R(split, TOP, 1, area), p.line);
-        let words = matches!(a.history.current, View::Lyrics);
+        let words = a.lyrics_visible();
         let x = split + 25;
         let w = self.w - x - 25;
-        let tab = if words { View::Lyrics } else { View::Queue };
+        let header_end = toggle.0 - 14;
         self.tabs(
             x,
             TOP + 22,
-            &[("Up next", View::Queue), ("Lyrics", View::Lyrics)],
-            &tab,
+            &[("Up next", View::Playing), ("Lyrics", View::Lyrics)],
+            &a.history.current,
         );
         if !words {
-            let auto = R(x + w - 118, TOP + 23, 120, 31);
+            let auto = R(header_end - 106, TOP + 23, 106, 32);
             let hot = self.hit(auto, Act::Autoplay, "Continue with radio");
             self.right(
-                R(auto.0, auto.1, 78, 31),
+                R(auto.0, auto.1, 66, 32),
                 "Autoplay",
                 13,
                 if hot { p.text } else { p.soft },
             );
-            self.toggle(R(x + w - 30, TOP + 31, 30, 16), a.cfg.autoplay);
+            self.toggle(R(header_end - 30, TOP + 31, 30, 16), a.cfg.autoplay);
         }
         let top = TOP + 78;
         let h = self.h - BAR - top - 10;
@@ -964,7 +978,7 @@ impl Frame<'_> {
                     max = l.lines.len() as i32 * line_height + 8 - h
                 }
                 self.unclip();
-                self.right(R(x + w - 146, TOP + 22, 146, 34), l.source, 12, p.soft);
+                self.right(R(header_end - 132, TOP + 22, 132, 34), l.source, 12, p.soft);
             } else {
                 self.text(
                     R(x, top, w, 37),
@@ -1189,7 +1203,7 @@ impl Frame<'_> {
         self.clip(r);
         self.bounds = Some(r);
         self.max_scroll = match a.history.current {
-            View::Playing | View::Lyrics | View::Queue => self.playing(a),
+            View::Playing | View::Lyrics => self.playing(a),
             View::Settings => self.settings(a),
             _ => self.browse(a),
         }

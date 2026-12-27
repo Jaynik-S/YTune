@@ -58,6 +58,7 @@ pub struct App {
     pub loading: bool,
     pub error: Option<String>,
     pub scroll: i32,
+    pub panel_collapsed: bool,
     pub carousel: HashMap<usize, usize>,
     pub notice: Option<(Instant, String)>,
     pub volume_hud: Option<Instant>,
@@ -90,6 +91,7 @@ impl App {
             loading: false,
             error: None,
             scroll: 0,
+            panel_collapsed: false,
             carousel: HashMap::new(),
             notice: None,
             volume_hud: None,
@@ -149,7 +151,11 @@ impl App {
     pub fn visit(&mut self, v: View) {
         self.add_song = None;
         if self.history.current == v {
-            self.scroll = 0;
+            if self.panel_collapsed {
+                self.toggle_panel();
+            } else {
+                self.scroll = 0;
+            }
             return;
         }
         self.history.visit(v);
@@ -167,6 +173,7 @@ impl App {
         }
     }
     fn open_view(&mut self) {
+        self.panel_collapsed = false;
         self.request += 1;
         self.scroll = 0;
         self.carousel.clear();
@@ -187,7 +194,7 @@ impl App {
             } else {
                 self.load(false)
             }
-        } else if matches!(v, View::Queue | View::Playing) {
+        } else if matches!(v, View::Playing) {
             self.scroll = self.deck.queue.cursor.saturating_sub(1) as i32 * 55;
         }
         self.want_lyrics();
@@ -312,8 +319,15 @@ impl App {
             .find(|(key, _)| key == id)
             .map(|(_, v)| v)
     }
+    pub fn toggle_panel(&mut self) {
+        self.panel_collapsed = !self.panel_collapsed;
+        self.want_lyrics();
+    }
+    pub fn lyrics_visible(&self) -> bool {
+        self.history.current == View::Lyrics && !self.panel_collapsed
+    }
     pub fn want_lyrics(&mut self) {
-        if !matches!(self.history.current, View::Lyrics) || self.words().is_some() {
+        if !self.lyrics_visible() || self.words().is_some() {
             return;
         }
         let Some(mut song) = self.deck.queue.current().cloned() else {
@@ -447,6 +461,28 @@ mod tests {
         assert!(!app.history.can_back());
         assert!(!app.loading);
         assert_eq!(app.request, 1);
+    }
+
+    #[test]
+    fn collapsing_keeps_the_tab_and_does_not_fetch_hidden_lyrics() {
+        let mut app = library_app();
+        app.visit(View::Lyrics);
+        app.toggle_panel();
+        app.deck.queue.start(vec![Item::default()], 0, false);
+        app.want_lyrics();
+        assert!(!app.lyrics_visible());
+        assert!(app.fetching.is_none());
+        app.lyrics.push_back((String::new(), None));
+        app.toggle_panel();
+        assert!(app.lyrics_visible());
+        app.visit(View::Playing);
+        app.scroll = 110;
+        app.toggle_panel();
+        app.visit(View::Playing);
+        assert!(!app.panel_collapsed);
+        assert_eq!(app.scroll, 110);
+        app.history(false);
+        assert!(app.lyrics_visible());
     }
 
     #[test]

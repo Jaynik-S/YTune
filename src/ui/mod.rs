@@ -180,7 +180,7 @@ impl Host {
         }
     }
     fn current_line(&self) -> Option<usize> {
-        if self.app.history.current != View::Lyrics {
+        if !self.app.lyrics_visible() {
             return None;
         }
         self.app.words()?.as_ref()?.active(self.app.deck.position())
@@ -243,7 +243,7 @@ impl Host {
                 );
             }
             EndPaint(self.hwnd, &ps);
-            if self.app.scroll > self.max_scroll {
+            if !self.app.panel_collapsed && self.app.scroll > self.max_scroll {
                 self.app.scroll = self.max_scroll;
                 self.redraw()
             }
@@ -403,6 +403,7 @@ impl Host {
                 self.app.save();
                 self.app.prefetch()
             }
+            TogglePanel => self.app.toggle_panel(),
             Queue(i) => self.app.select(i)?,
             Drop(i) => {
                 self.app.deck.queue.remove(i);
@@ -556,7 +557,7 @@ impl Host {
                     self.volume(
                         self.app.cfg.volume as i32 + steps * self.app.cfg.volume_step as i32,
                     )?
-                } else if self.app.history.current == View::Lyrics
+                } else if self.app.lyrics_visible()
                     && self
                         .app
                         .words()
