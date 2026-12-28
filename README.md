@@ -24,6 +24,8 @@ Cookies grant account access. Keep the source export and clipboard private. Pear
 
 ## Listening
 
+Now Playing shows the resolved audio codec and approximate bitrate reported by yt-dlp. The selected format can vary by track and availability. This readout does not verify a Premium subscription.
+
 - **Ctrl+K** focuses search. **Enter** submits it. Use **Alt+Left/Right** or the side mouse buttons to navigate.
 - **Space** toggles playback. **Left/Right** seeks five seconds. Drag the seek bar or click a timed lyric. Scroll the lyrics to look ahead. They resume following playback after a short delay.
 - Scroll over the volume control or press **Ctrl+Up/Down**. Settings supports 1–10% per step. Click the speaker to mute.

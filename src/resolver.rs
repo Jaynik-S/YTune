@@ -102,7 +102,22 @@ pub fn update(dir: &Path) -> Result<()> {
 #[derive(Clone)]
 pub struct Stream {
     pub url: String,
+    pub quality: String,
     expires: u64,
+}
+
+fn quality(codec: &str, rate: &str) -> String {
+    let name = match codec.split('.').next() {
+        Some("mp4a" | "aac") => "AAC",
+        Some("opus") => "Opus",
+        Some("vorbis") => "Vorbis",
+        _ => "Audio",
+    };
+    match rate.parse::<f64>() {
+        Ok(n) if (1.0..=10000.0).contains(&n) => format!("{name} · {n:.0} kbps"),
+        _ if name == "Audio" => "Quality unavailable".into(),
+        _ => format!("{name} · Bitrate unavailable"),
+    }
 }
 
 impl Stream {
@@ -110,10 +125,17 @@ impl Stream {
     pub(crate) fn fixture(url: String) -> Self {
         Self {
             url,
+            quality: "AAC · Test signal".into(),
             expires: now() + 60,
         }
     }
-    fn parse(url: &str, time: u64) -> Result<Self> {
+    fn parse(output: &str, time: u64) -> Result<Self> {
+        ensure!(!output.contains(['\n', '\r']), "Unexpected resolver output");
+        let mut fields = output.split('\t');
+        let url = fields.next().unwrap_or_default();
+        let codec = fields.next().unwrap_or_default();
+        let rate = fields.next().unwrap_or_default();
+        ensure!(fields.next().is_none(), "Unexpected resolver output");
         let (host, _) = url
             .strip_prefix("https://")
             .and_then(|s| s.split_once('/'))
@@ -122,8 +144,7 @@ impl Stream {
             host.ends_with(".googlevideo.com")
                 && host
                     .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
-                && !url.contains(['\n', '\r']),
+                    .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c)),
             "Unexpected stream address"
         );
         let expires = url
@@ -135,6 +156,7 @@ impl Stream {
         ensure!(expires > time, "Stream expired. Try again.");
         Ok(Self {
             url: url.into(),
+            quality: quality(codec, rate),
             expires,
         })
     }
@@ -247,7 +269,9 @@ pub fn resolve(
             "-f",
             if aac { AAC } else { BEST },
             "--print",
-            "%(url)s",
+            // Every selected format is audio-only, so total bitrate is a
+            // useful fallback when the extractor omits the audio bitrate.
+            "%(url)s\t%(acodec)s\t%(abr,tbr)s",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -300,6 +324,21 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quality_stays_with_the_cached_stream_and_omits_untrusted_fields() {
+        let url = "https://abc.googlevideo.com/videoplayback?x=1";
+        let stream = Stream::parse(&format!("{url}\tmp4a.40.2\t255.8"), now()).unwrap();
+        assert_eq!(stream.url, url);
+        let mut cache = Cache::default();
+        cache.insert("a".into(), stream);
+        let next = Stream::parse(&format!("{url}\topus\t130"), now()).unwrap();
+        cache.insert("b".into(), next);
+        assert_eq!(cache.get("a").unwrap().quality, "AAC · 256 kbps");
+        assert_eq!(cache.get("b").unwrap().quality, "Opus · 130 kbps");
+        assert_eq!(quality("unknown-secret", "NaN"), "Quality unavailable");
+        assert_eq!(quality("opus", "NA"), "Opus · Bitrate unavailable");
+        assert!(Stream::parse(&format!("{url}\topus\t130\n{url}"), now()).is_err());
+    }
     #[test]
     fn short_cache_and_expiry_margin() {
         let now = now();

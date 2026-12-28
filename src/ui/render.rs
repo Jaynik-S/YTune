@@ -880,7 +880,7 @@ impl Frame<'_> {
         };
         let side = (split - left - 70).min(area - 210).clamp(140, 410);
         let mid = (left + split) / 2;
-        let y = start + ((area - side - 126) / 2).max(24);
+        let y = start + ((area - side - 146) / 2).max(24);
         self.cover(&mut a.art, R(mid - side / 2, y, side, side), &s.art, true);
         self.center(
             R(left + 20, y + side + 16, split - left - 40, 32),
@@ -894,7 +894,15 @@ impl Frame<'_> {
             14,
             p.soft,
         );
-        let sy = y + side + 84;
+        if let Some(quality) = &a.deck.quality {
+            self.center(
+                R(left + 20, y + side + 74, split - left - 40, 20),
+                quality,
+                12,
+                p.soft,
+            );
+        }
+        let sy = y + side + 104;
         self.button(
             R(mid - 43, sy, 38, 38),
             0xe93e,

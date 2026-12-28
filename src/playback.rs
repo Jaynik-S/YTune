@@ -28,6 +28,7 @@ impl Drop for Flight {
 pub struct Deck {
     pub queue: Queue,
     pub player: Option<Player>,
+    pub quality: Option<String>,
     pub playing: bool,
     pub loading: bool,
     pub radio: Option<u64>,
@@ -59,6 +60,7 @@ impl Deck {
     fn clear_player(&mut self) {
         self.generation = fastrand::u64(..);
         self.player = None;
+        self.quality = None;
         self.opened = false;
         self.pending_seek = None;
         self.waiting = false;
@@ -137,6 +139,7 @@ impl App {
         }) {
             Ok(player) => {
                 self.deck.player = Some(player);
+                self.deck.quality = Some(stream.quality);
                 Ok(())
             }
             Err(_) => self.recover(),
