@@ -1,6 +1,7 @@
 //! Only explicitly imported YouTube cookies are kept. No browser profile access.
 use crate::config;
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::{
     fs,
@@ -17,10 +18,29 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    #[default]
+    Unverified,
+    Verified,
+    Expired,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub imported: Option<u64>,
+    pub verified: Option<u64>,
+    pub status: Status,
+    // Session cookies and raw headers have no known expiry.
+    pub expiries: Vec<(String, u64)>,
+}
+
 #[derive(Clone)]
 pub struct Session {
     header: String,
+    sid_name: &'static str,
     sid: String,
+    pub info: SessionInfo,
 }
 
 impl Session {
@@ -28,6 +48,11 @@ impl Session {
         ensure!(raw.len() <= 4 * 1024 * 1024, "Cookie export is too large");
         let raw = raw.trim_start_matches('\u{feff}').trim();
         let mut pairs = Vec::new();
+        let time = now();
+        let mut info = SessionInfo {
+            imported: Some(time),
+            ..Default::default()
+        };
         if raw.contains('\t') && raw.lines().any(|l| l.matches('\t').count() >= 6) {
             for line in raw.lines() {
                 let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
@@ -41,8 +66,11 @@ impl Session {
                     continue;
                 }
                 let expires = fields[4].parse::<u64>().unwrap_or_default();
-                if expires != 0 && expires <= now() {
+                if fields[6].is_empty() || (expires != 0 && expires <= time) {
                     continue;
+                }
+                if expires != 0 {
+                    info.expiries.push((fields[5].to_owned(), expires));
                 }
                 pairs.push((fields[5], fields[6]));
             }
@@ -71,13 +99,13 @@ impl Session {
                     .all(|b| b.is_ascii_graphic() && !b";".contains(&b))),
             "Invalid cookie data"
         );
-        let sid = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"]
-            .iter()
+        let (sid_name, sid) = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"]
+            .into_iter()
             .find_map(|key| {
                 pairs
                     .iter()
-                    .find(|(k, _)| k == key)
-                    .map(|(_, v)| v.to_string())
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (key, v.to_string()))
             })
             .context(
                 "No YouTube sign-in cookie found. Sign in at music.youtube.com and export again.",
@@ -88,7 +116,18 @@ impl Session {
             .collect::<Vec<_>>()
             .join("; ");
         ensure!(header.len() <= 65536, "YouTube cookie header too large");
-        Ok(Self { header, sid })
+        Ok(Self {
+            header,
+            sid_name,
+            sid,
+            info,
+        })
+    }
+    pub fn sign_in_expiry(&self) -> Option<u64> {
+        self.info
+            .expiries
+            .iter()
+            .find_map(|(name, time)| (name == self.sid_name).then_some(*time))
     }
     pub(crate) fn header(&self) -> &str {
         &self.header
@@ -102,7 +141,7 @@ impl Session {
     pub fn save(&self, dir: &Path) -> Result<()> {
         config::replace(
             &dir.join("session.dpapi"),
-            &protect(self.header.as_bytes(), true)?,
+            &protect(&serde_json::to_vec(&(&self.header, &self.info))?, true)?,
         )
     }
     pub fn load(dir: &Path) -> Result<Option<Self>> {
@@ -110,10 +149,16 @@ impl Session {
         if !p.exists() {
             return Ok(None);
         }
-        Ok(Some(Self::parse(std::str::from_utf8(&protect(
-            &fs::read(p)?,
-            false,
-        )?)?)?))
+        let bytes = protect(&fs::read(p)?, false)?;
+        // Older releases stored just the header. Never invent an import date.
+        let (header, info) = if bytes.starts_with(b"[") {
+            serde_json::from_slice::<(String, SessionInfo)>(&bytes)?
+        } else {
+            (String::from_utf8(bytes)?, SessionInfo::default())
+        };
+        let mut session = Self::parse(&header)?;
+        session.info = info;
+        Ok(Some(session))
     }
     pub fn clear(dir: &Path) -> Result<()> {
         let p = dir.join("session.dpapi");
@@ -171,6 +216,33 @@ mod tests {
         assert_eq!(s.header(), "SAPISID=x=y");
         assert!(Session::parse("SAPISID=x\nX-Bad: 1").is_err());
         assert!(Session::parse("other=none").is_err());
+    }
+    #[test]
+    fn imports_expiry_metadata_and_loads_legacy_headers_without_dates() {
+        let dir = std::env::temp_dir().join(format!("pear-legacy-{}", fastrand::u64(..)));
+        fs::create_dir(&dir).unwrap();
+        let legacy = protect(b"SAPISID=fixture", true).unwrap();
+        fs::write(dir.join("session.dpapi"), legacy).unwrap();
+        let old = Session::load(&dir).unwrap().unwrap();
+        assert_eq!(old.header(), "SAPISID=fixture");
+        assert_eq!(old.info.imported, None);
+        assert_eq!(old.info.status, Status::Unverified);
+        assert_eq!(old.sign_in_expiry(), None);
+        let expiry = now() + 3600;
+        let s = Session::parse(&format!(
+            ".youtube.com\tTRUE\t/\tTRUE\t{expiry}\tSAPISID\tfixture\n\
+             .youtube.com\tTRUE\t/\tTRUE\t0\tSID\tother\n\
+             .youtube.com\tTRUE\t/\tTRUE\t{expiry}\tPREF\tvalue"
+        ))
+        .unwrap();
+        s.save(&dir).unwrap();
+        let saved = Session::load(&dir).unwrap().unwrap();
+        assert_eq!(saved.sign_in_expiry(), Some(expiry));
+        assert_eq!(saved.info.expiries.len(), 2);
+        assert!(saved.info.imported.is_some());
+        assert_eq!(saved.info.imported, s.info.imported);
+        Session::clear(&dir).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn windows_account_roundtrip() {

@@ -3,7 +3,7 @@
 use crate::{
     api::Api,
     art::{Art, Loaded},
-    auth::Session,
+    auth::{Session, Status, now},
     config::{Repeat, Settings},
     lyrics::Lyrics,
     model::*,
@@ -28,6 +28,12 @@ pub enum Event {
     Edited(u64, bool, Result<()>),
     Updated(Result<()>),
     Import(u64, bool, Result<Option<Vec<u8>>>),
+    Session {
+        epoch: u64,
+        started: Instant,
+        status: Status,
+        manual: bool,
+    },
 }
 pub fn work(send: SendEvent, f: impl FnOnce() -> Event + Send + 'static) {
     thread::spawn(move || send(f()));
@@ -65,6 +71,8 @@ pub struct App {
     pub add_song: Option<PlaylistPick>,
     pub updating: bool,
     pub importing: bool,
+    pub checking: bool,
+    last_observation: Option<Instant>,
     pub resolver_path: Option<PathBuf>,
     pub deck: Deck,
     pub lyrics: VecDeque<(String, Option<Lyrics>)>,
@@ -98,6 +106,8 @@ impl App {
             add_song: None,
             updating: false,
             importing: false,
+            checking: false,
+            last_observation: None,
             deck: Deck::default(),
             lyrics: VecDeque::new(),
             fetching: None,
@@ -106,7 +116,8 @@ impl App {
             cached: VecDeque::new(),
         };
         match session {
-            Ok(s) => app.api.session = s.map(Arc::new),
+            Ok(Some(s)) => app.attach_session(s),
+            Ok(None) => (),
             Err(_) => app.notify("Session could not be opened. Import cookies again."),
         }
         app.open_view();
@@ -120,32 +131,113 @@ impl App {
     pub fn notify(&mut self, msg: impl Into<String>) {
         self.notice = Some((Instant::now(), msg.into()))
     }
-    pub fn signed_in(&self) -> bool {
+    pub fn has_session(&self) -> bool {
         self.api.session.is_some()
+    }
+    pub fn expired(&self) -> bool {
+        self.api
+            .session
+            .as_ref()
+            .is_some_and(|s| s.info.status == Status::Expired)
+    }
+    fn attach_session(&mut self, session: Session) {
+        let (send, epoch) = (self.send.clone(), self.epoch);
+        self.api.session = Some(Arc::new(session));
+        self.api.on_status = Some(Arc::new(move |started, status| {
+            send(Event::Session {
+                epoch,
+                started,
+                status,
+                manual: false,
+            });
+        }));
+    }
+    pub fn check_session(&mut self) {
+        if self.checking || !self.has_session() {
+            return;
+        }
+        self.checking = true;
+        let (api, epoch, started) = (self.api.clone(), self.epoch, Instant::now());
+        work(self.send.clone(), move || Event::Session {
+            epoch,
+            started,
+            status: api.check_session(),
+            manual: true,
+        });
+    }
+    fn observe(&mut self, started: Instant, status: Status, manual: bool) -> Result<()> {
+        if manual {
+            self.checking = false;
+        }
+        if self.last_observation.is_some_and(|last| started < last) {
+            return Ok(());
+        }
+        let Some(session) = &mut self.api.session else {
+            return Ok(());
+        };
+        if status == Status::Unverified && session.info.status == Status::Expired {
+            self.notify("Check inconclusive. Your saved cookies were kept.");
+            return Ok(());
+        }
+        self.last_observation = Some(started);
+        let time = now();
+        let changed = session.info.status != status;
+        // The UI shows UTC dates. Avoid rewriting DPAPI storage on each request.
+        let update_date = status == Status::Verified
+            && session
+                .info
+                .verified
+                .is_none_or(|t| t / 86400 != time / 86400);
+        if changed || update_date {
+            let session = Arc::make_mut(session);
+            session.info.status = status;
+            if status == Status::Verified {
+                session.info.verified = Some(time);
+            }
+            session
+                .save(&self.dir)
+                .context("Could not save session status.")?;
+            if changed {
+                self.cached.clear();
+            }
+        }
+        if manual {
+            self.notify(match status {
+                Status::Verified => "YouTube Music session verified.",
+                Status::Expired => "YouTube signed you out. Import fresh cookies.",
+                Status::Unverified => "Could not verify access. Cookies kept. Try again later.",
+            });
+        }
+        Ok(())
     }
     pub fn sign_in(&mut self, data: Option<&str>) -> Result<()> {
         let session = if let Some(raw) = data {
             let s = Session::parse(raw)?;
             s.save(&self.dir)?;
-            Some(Arc::new(s))
+            Some(s)
         } else {
             Session::clear(&self.dir)?;
             None
         };
         self.epoch += 1;
-        self.api = Api::new(session);
+        self.api = Api::new(None);
+        self.checking = false;
+        self.last_observation = None;
         self.deck = Deck::default();
         self.fetching = None;
         self.lyrics.clear();
         self.history = History::new(self.cfg.homepage);
         self.cached.clear();
         self.add_song = None;
-        self.open_view();
-        self.notify(if self.signed_in() {
-            "Cookies saved. Open Library to check access."
+        if let Some(session) = session {
+            self.attach_session(session);
+            self.visit(View::Settings);
+            self.check_session();
+            self.notify("Cookies saved. Checking Library access…");
         } else {
-            "Signed out"
-        });
+            self.open_view();
+            self.notify("Signed out");
+        }
         Ok(())
     }
     pub fn visit(&mut self, v: View) {
@@ -182,7 +274,7 @@ impl App {
         self.loading = false;
         let v = &self.history.current;
         if v.remote() {
-            if matches!(v, View::Library(_)) && !self.signed_in() {
+            if matches!(v, View::Library(_)) && !self.has_session() {
                 return;
             }
             if let Some((_, _, p)) = self
@@ -276,7 +368,7 @@ impl App {
                 self.start(vec![song], 0)?;
                 self.request_radio(true);
             }
-            _ if !self.signed_in() => {
+            _ if !self.has_session() => {
                 self.visit(View::Settings);
                 self.notify("Import cookies to use your account.")
             }
@@ -368,6 +460,14 @@ impl App {
     pub fn event(&mut self, event: Event) -> Result<()> {
         match event {
             Event::Art(loaded) => self.art.received(loaded),
+            Event::Session {
+                epoch,
+                started,
+                status,
+                manual,
+            } if epoch == self.epoch => {
+                self.observe(started, status, manual)?;
+            }
             Event::Player(p) => self.player_event(p)?,
             Event::Page(n, more, result) if n == self.request => {
                 self.loading = false;
@@ -454,6 +554,36 @@ mod tests {
         App::new(dir, cfg, Arc::new(|_| {}))
     }
 
+    #[test]
+    fn checks_persist_and_late_results_cannot_revive_an_old_session() {
+        let mut app = library_app();
+        std::fs::create_dir_all(&app.dir).unwrap();
+        app.attach_session(Session::parse("SAPISID=fixture").unwrap());
+        let check = |status| Event::Session {
+            epoch: 0,
+            started: Instant::now(),
+            status,
+            manual: true,
+        };
+        app.event(check(Status::Verified)).unwrap();
+        let verified = Session::load(&app.dir).unwrap().unwrap().info.verified;
+        assert!(verified.is_some());
+        let stale = check(Status::Verified);
+        app.event(check(Status::Unverified)).unwrap();
+        assert!(app.has_session() && !app.expired());
+        app.event(check(Status::Expired)).unwrap();
+        app.event(stale).unwrap();
+        app.event(check(Status::Unverified)).unwrap();
+        assert!(app.expired());
+        let saved = Session::load(&app.dir).unwrap().unwrap();
+        assert_eq!(saved.info.verified, verified);
+        assert_eq!(saved.info.status, Status::Expired);
+        app.sign_in(None).unwrap();
+        app.event(check(Status::Verified)).unwrap();
+        assert!(!app.has_session());
+        assert!(Session::load(&app.dir).unwrap().is_none());
+        std::fs::remove_dir(&app.dir).unwrap();
+    }
     #[test]
     fn library_homepage_starts_without_request_or_back_entry_when_signed_out() {
         let app = library_app();

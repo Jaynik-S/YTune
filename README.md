@@ -12,9 +12,13 @@ Launch `target\release\pearlite.exe` on a matching Windows system. The build in 
 
 ## Sign in
 
-1. In Edge or Chrome, sign in to [YouTube Music](https://music.youtube.com/).
-2. Open Developer Tools → Network, reload, and select a request to `music.youtube.com/youtubei/v1/`. Copy just the **Cookie** request header value. In PearLite, open **Settings → Paste Cookie header**. Alternatively use **Import cookies.txt** with a UTF-8 Netscape export.
-3. Open Library to verify access. Use **Sign out** to delete the saved session. Reimport if YouTube expires it.
+1. Sign in to [YouTube Music](https://music.youtube.com/) in a single private tab. In that same tab, open [youtube.com/robots.txt](https://www.youtube.com/robots.txt).
+2. Export only YouTube cookies as a UTF-8 Netscape file with a trusted extension. Close all private windows without signing out. This [isolates the session from browser cookie rotation](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
+3. Choose **Settings → Import cookies.txt**. Alternatively, use **Paste Cookie header** with just the Cookie request header from a `music.youtube.com/youtubei/v1/` request in DevTools.
+
+PearLite checks Library access once after either import. **Check session** retries on demand. Normal YouTube Music requests also update the status when they contain account information. There is no periodic check or automatic cookie renewal. **Unverified** means access could not be confirmed. If the session expires, use the banner to import fresh cookies. **Sign out** deletes the local session.
+
+Settings shows UTC dates for import, last confirmation and the sign-in cookie's declared expiry when available. Older imports remain usable with unknown dates. Google can invalidate a session before the displayed date.
 
 Cookies grant account access. Keep the source export and clipboard private. PearLite filters Netscape files to YouTube domains and encrypts the saved session with current-user Windows DPAPI. Cookies go to the resolver through standard input. They are absent from the command line, settings and app logs. Only use a trusted resolver binary.
 

@@ -2,6 +2,7 @@ use super::draw::*;
 use crate::{
     app::{App, SongAction},
     art::Art,
+    auth::Status,
     config::{Backdrop, Homepage, Repeat},
     model::*,
 };
@@ -19,6 +20,28 @@ const QUEUE: u16 = 0xe8fd;
 const ADD: u16 = 0xe710;
 const PLAY: u16 = 0xe768;
 const MORE: u16 = 0xe712;
+
+fn date(seconds: Option<u64>) -> String {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::FileTimeToSystemTime,
+    };
+    let Some(ticks) = seconds
+        .and_then(|t| t.checked_add(11_644_473_600))
+        .and_then(|t| t.checked_mul(10_000_000))
+    else {
+        return "Unknown".into();
+    };
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut day = SYSTEMTIME::default();
+    if unsafe { FileTimeToSystemTime(&file, &mut day) } == 0 {
+        return "Unknown".into();
+    }
+    format!("{:04}-{:02}-{:02}", day.wYear, day.wMonth, day.wDay)
+}
 
 pub fn rail(w: i32) -> i32 {
     if w < 960 { 68 } else { 184 }
@@ -66,6 +89,7 @@ pub enum Act {
     Step(i32),
     Cookies,
     Paste,
+    CheckSession,
     SignOut,
     Update,
     Import,
@@ -248,7 +272,7 @@ impl Frame<'_> {
                 self.right(R(r.0 + r.2 - 65, r.1, 52, r.3), "Ctrl K", 12, p.soft);
             }
         }
-        if !a.signed_in() {
+        if !a.has_session() {
             let sign = R(w - 226, 12, 72, 34);
             let over = self.hit(sign, Act::Go(View::Settings), "");
             self.center(
@@ -601,11 +625,11 @@ impl Frame<'_> {
         }
     }
 
-    fn browse(&mut self, a: &mut App) -> i32 {
+    fn browse(&mut self, a: &mut App, start: i32) -> i32 {
         let (x, p) = (rail(self.w) + GUTTER, self.p);
         let w = self.w - x - GUTTER;
         let v = a.history.current.clone();
-        let mut y = TOP + 24 - a.scroll;
+        let mut y = start + 24 - a.scroll;
         let heading = match &v {
             View::Search(..) => "Search",
             View::Library(Kind::Collection) => "Recently played",
@@ -624,7 +648,7 @@ impl Frame<'_> {
         if let View::Detail(item) = &v
             && !item.art.is_empty()
         {
-            if y + 98 >= TOP {
+            if y + 98 >= start {
                 self.cover(&mut a.art, R(x, y, 94, 94), &item.art, false)
             }
             offset = 114;
@@ -666,7 +690,7 @@ impl Frame<'_> {
                 &v,
             );
             y += 56;
-            if !a.signed_in() {
+            if !a.has_session() {
                 self.empty(
                     y + 52,
                     "Your music library",
@@ -755,7 +779,7 @@ impl Frame<'_> {
                 for j in 0..count {
                     let row = j / cols;
                     let cy = y + row as i32 * (size + 72);
-                    if cy + size + 55 < TOP || cy >= self.h - BAR {
+                    if cy + size + 55 < start || cy >= self.h - BAR {
                         continue;
                     }
                     let r = R(x + (j % cols) as i32 * (size + 16), cy, size, size + 52);
@@ -764,7 +788,7 @@ impl Frame<'_> {
                 y += count.div_ceil(cols) as i32 * (size + 72);
             } else {
                 for (j, s) in shelf.items.iter().enumerate() {
-                    if y + 55 >= TOP && y < self.h - BAR {
+                    if y + 55 >= start && y < self.h - BAR {
                         if s.kind == Kind::Collection {
                             let r = R(x, y, w, 44);
                             let over = self.hit(r, Act::Row(base + j), "");
@@ -835,14 +859,14 @@ impl Frame<'_> {
         }
         y + 20 + a.scroll - (self.h - BAR)
     }
-    fn playing(&mut self, a: &mut App) -> i32 {
+    fn playing(&mut self, a: &mut App, start: i32) -> i32 {
         let p = self.p;
         let left = rail(self.w);
         let avail = self.w - left;
-        let area = self.h - TOP - BAR;
+        let area = self.h - start - BAR;
         let Some(s) = a.deck.queue.current() else {
             self.empty(
-                TOP + area / 3,
+                start + area / 3,
                 "Nothing playing",
                 "Pick a song to see your queue and lyrics.",
                 Some(("Search music", Act::Go(View::Search(String::new(), None)))),
@@ -856,7 +880,7 @@ impl Frame<'_> {
         };
         let side = (split - left - 70).min(area - 210).clamp(140, 410);
         let mid = (left + split) / 2;
-        let y = TOP + ((area - side - 126) / 2).max(24);
+        let y = start + ((area - side - 126) / 2).max(24);
         self.cover(&mut a.art, R(mid - side / 2, y, side, side), &s.art, true);
         self.center(
             R(left + 20, y + side + 16, split - left - 40, 32),
@@ -887,7 +911,7 @@ impl Frame<'_> {
             "Song options",
             false,
         );
-        let toggle = R(self.w - 53, TOP + 22, 34, 34);
+        let toggle = R(self.w - 53, start + 22, 34, 34);
         if a.panel_collapsed {
             self.button(
                 toggle,
@@ -907,19 +931,19 @@ impl Frame<'_> {
             "Hide up next and lyrics",
             false,
         );
-        self.fill(R(split, TOP, 1, area), p.line);
+        self.fill(R(split, start, 1, area), p.line);
         let words = a.lyrics_visible();
         let x = split + 25;
         let w = self.w - x - 25;
         let header_end = toggle.0 - 14;
         self.tabs(
             x,
-            TOP + 22,
+            start + 22,
             &[("Up next", View::Playing), ("Lyrics", View::Lyrics)],
             &a.history.current,
         );
         if !words {
-            let auto = R(header_end - 106, TOP + 23, 106, 32);
+            let auto = R(header_end - 106, start + 23, 106, 32);
             let hot = self.hit(auto, Act::Autoplay, "Continue with radio");
             self.right(
                 R(auto.0, auto.1, 66, 32),
@@ -927,9 +951,9 @@ impl Frame<'_> {
                 13,
                 if hot { p.text } else { p.soft },
             );
-            self.toggle(R(header_end - 30, TOP + 31, 30, 16), a.cfg.autoplay);
+            self.toggle(R(header_end - 30, start + 31, 30, 16), a.cfg.autoplay);
         }
-        let top = TOP + 78;
+        let top = start + 78;
         let h = self.h - BAR - top - 10;
         let bounds = R(x - 8, top, w + 16, h);
         self.clip(bounds);
@@ -940,7 +964,7 @@ impl Frame<'_> {
                 let active = l.active(a.deck.position());
                 let synced = l.synced();
                 let line_height = if w < 480 { 66 } else { 58 };
-                let start = if synced {
+                let first_line = if synced {
                     let current = active.unwrap_or(0) as i32 * line_height;
                     let end = l.lines.len().saturating_sub(1) as i32 * line_height;
                     top + h * 2 / 5 - (current + self.lyric_offset).clamp(0, end)
@@ -948,7 +972,7 @@ impl Frame<'_> {
                     top + 5 - a.scroll
                 };
                 for (i, (time, line)) in l.lines.iter().enumerate() {
-                    let cy = start + i as i32 * line_height;
+                    let cy = first_line + i as i32 * line_height;
                     if cy + line_height < top || cy > top + h {
                         continue;
                     }
@@ -972,7 +996,12 @@ impl Frame<'_> {
                     max = l.lines.len() as i32 * line_height + 8 - h
                 }
                 self.unclip();
-                self.right(R(header_end - 132, TOP + 22, 132, 34), l.source, 12, p.soft);
+                self.right(
+                    R(header_end - 132, start + 22, 132, 34),
+                    l.source,
+                    12,
+                    p.soft,
+                );
             } else {
                 self.text(
                     R(x, top, w, 37),
@@ -1023,12 +1052,12 @@ impl Frame<'_> {
             if on { p.ink } else { p.text },
         )
     }
-    fn settings(&mut self, a: &App) -> i32 {
+    fn settings(&mut self, a: &App, start: i32) -> i32 {
         let x = rail(self.w) + GUTTER;
         let w = (self.w - x - GUTTER).min(860);
         let p = self.p;
         let end = x + w;
-        let mut y = TOP + 24 - a.scroll;
+        let mut y = start + 24 - a.scroll;
         self.label(R(x, y, w, 42), "Settings", 29, p.text);
         y += 60;
         self.label(R(x, y, w - 192, 34), "Default homepage", 15, p.text);
@@ -1048,34 +1077,63 @@ impl Frame<'_> {
         y += 21;
         self.label(R(x, y, w, 28), "YouTube Music", 19, p.text);
         y += 37;
-        if a.signed_in() {
-            self.text(
-                R(x, y, w - 124, 32),
-                "Cookies stored with Windows account protection",
-                14,
-                p.soft,
-            );
+        if let Some(session) = &a.api.session {
+            let info = &session.info;
+            let status = if a.checking {
+                "Checking Library access…"
+            } else {
+                match info.status {
+                    Status::Verified => "Session verified",
+                    Status::Expired => "Session expired",
+                    Status::Unverified => "Session unverified",
+                }
+            };
+            self.label(R(x, y, w - 252, 32), status, 15, p.text);
+            if !a.checking {
+                self.action(
+                    R(end - 240, y, 132, 32),
+                    "Check session",
+                    Act::CheckSession,
+                    false,
+                );
+            }
             self.action(R(end - 98, y, 98, 32), "Sign out", Act::SignOut, false);
-            y += 43;
-        } else {
+            y += 36;
             self.text(
-                R(x, y, w, 25),
-                "Sign in at music.youtube.com in Edge or Chrome.",
-                14,
-                p.text,
-            );
-            self.text(R(x, y + 25, w, 25),
-                "Import a Netscape cookies.txt export, or copy the Cookie request header in DevTools.",
-                14,
-                p.soft,);
-            self.text(
-                R(x, y + 50, w, 25),
-                "Keep it private. PearLite encrypts the saved copy for this Windows account.",
-                14,
+                R(x, y, w, 22),
+                &format!(
+                    "Imported {}    ·    Last verified {}    ·    UTC",
+                    date(info.imported),
+                    date(info.verified)
+                ),
+                13,
                 p.soft,
             );
-            y += 90;
+            y += 22;
+            if let Some(expiry) = session.sign_in_expiry() {
+                self.text(
+                    R(x, y, w, 22),
+                    &format!(
+                        "Sign-in cookie expires {} UTC. YouTube may end the session earlier.",
+                        date(Some(expiry))
+                    ),
+                    13,
+                    p.soft,
+                );
+                y += 22;
+            }
+            y += 10;
         }
+        for line in [
+            "1. Sign in at music.youtube.com in a single private tab.",
+            "2. In that tab, open www.youtube.com/robots.txt and export youtube.com cookies as cookies.txt.",
+            "3. Close all private windows without signing out. Import the file below.",
+            "Or paste just the Cookie header from DevTools. Windows encrypts your saved copy.",
+        ] {
+            self.text(R(x, y, w, 22), line, 13, p.soft);
+            y += 22;
+        }
+        y += 12;
         self.action(R(x, y, 162, 34), "Import cookies.txt", Act::Cookies, true);
         self.action(
             R(x + 172, y, 170, 34),
@@ -1221,13 +1279,31 @@ impl Frame<'_> {
             p.background_opacity,
         );
         self.chrome(a);
-        let r = R(rail(w), TOP, w - rail(w), h - TOP - BAR);
+        let mut top = TOP;
+        if a.expired() {
+            let x = rail(w);
+            self.fill(R(x, top, w - x, 46), mix(p.bg, p.accent, 12));
+            self.label(
+                R(x + GUTTER, top, w - x - 222, 46),
+                "Session expired. Sign in again to restore account access.",
+                14,
+                p.text,
+            );
+            self.action(
+                R(w - GUTTER - 150, top + 7, 150, 32),
+                "Import cookies.txt",
+                Act::Cookies,
+                true,
+            );
+            top += 46;
+        }
+        let r = R(rail(w), top, w - rail(w), h - top - BAR);
         self.clip(r);
         self.bounds = Some(r);
         self.max_scroll = match a.history.current {
-            View::Playing | View::Lyrics => self.playing(a),
-            View::Settings => self.settings(a),
-            _ => self.browse(a),
+            View::Playing | View::Lyrics => self.playing(a, top),
+            View::Settings => self.settings(a, top),
+            _ => self.browse(a, top),
         }
         .max(0);
         self.unclip();
@@ -1235,9 +1311,9 @@ impl Frame<'_> {
         if self.max_scroll > 0 {
             let height = (r.3 * r.3 / (self.max_scroll + r.3)).max(36);
             let offset = ((r.3 - height) as i64 * a.scroll as i64 / self.max_scroll as i64) as i32;
-            let over = self.hit(R(w - 13, TOP, 13, r.3), Act::Scroll, "");
+            let over = self.hit(R(w - 13, top, 13, r.3), Act::Scroll, "");
             self.rounded(
-                R(w - 8, TOP + offset, 5, height),
+                R(w - 8, top + offset, 5, height),
                 2,
                 mix(p.bg, p.text, if over { 54 } else { 25 }),
             )
@@ -1265,5 +1341,72 @@ impl Frame<'_> {
             self.rounded(r, 3, p.text);
             self.center(r, hit.tip, 12, p.bg)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        auth::Session,
+        config::{Homepage, Settings},
+    };
+    use std::{ptr::null_mut, sync::Arc};
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+
+    #[test]
+    fn expired_banner_keeps_import_visible_while_scrolling() {
+        assert_eq!(date(Some(0)), "1970-01-01");
+        assert_eq!(date(Some(u64::MAX)), "Unknown");
+        let dir = std::env::temp_dir().join(format!("pear-banner-{}", fastrand::u64(..)));
+        let cfg = Settings {
+            homepage: Homepage::Library,
+            ..Settings::default()
+        };
+        let mut app = App::new(dir, cfg, Arc::new(|_| {}));
+        app.visit(View::Settings);
+        let mut session = Session::parse("SAPISID=fixture").unwrap();
+        session.info.status = Status::Expired;
+        app.api.session = Some(Arc::new(session));
+        let buffer = unsafe {
+            let dc = GetDC(null_mut());
+            let b = Buffer::new(dc, 816, 568, 96, false);
+            ReleaseDC(null_mut(), dc);
+            b
+        };
+        let mut frame = Frame {
+            b: &buffer,
+            p: Palette::new(&app.cfg),
+            w: 816,
+            h: 568,
+            mouse: (0, 0),
+            hits: vec![],
+            max_scroll: 0,
+            bounds: None,
+            maximized: false,
+            editing: false,
+            seek_preview: None,
+            lyric_offset: 0,
+        };
+        frame.render(&mut app, None, false);
+        assert!(frame.hits.iter().any(|h| h.act == Act::CheckSession));
+        app.scroll = frame.max_scroll;
+        frame.hits.clear();
+        frame.render(&mut app, None, false);
+        assert!(
+            frame
+                .hits
+                .iter()
+                .any(|h| h.act == Act::Cookies && h.r.1 < TOP + 46)
+        );
+        Arc::make_mut(app.api.session.as_mut().unwrap()).info.status = Status::Verified;
+        frame.hits.clear();
+        frame.render(&mut app, None, false);
+        assert!(
+            !frame
+                .hits
+                .iter()
+                .any(|h| h.act == Act::Cookies && h.r.1 < TOP + 46)
+        );
     }
 }

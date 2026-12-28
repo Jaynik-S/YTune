@@ -470,6 +470,7 @@ impl Host {
                 let header = self.clipboard()?;
                 self.app.sign_in(Some(&header))?
             }
+            CheckSession => self.app.check_session(),
             SignOut => self.app.sign_in(None)?,
             Update => self.app.update(),
             SetBackdrop(mode) => {

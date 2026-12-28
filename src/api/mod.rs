@@ -1,16 +1,17 @@
 //! The only module that knows InnerTube routes and request formats.
 pub mod parse;
 use crate::{
-    auth::Session,
+    auth::{Session, Status},
     lyrics::{self, Lyrics},
     model::{Item, Kind, Page, View},
     net,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value as V, json};
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 const ORIGIN: &str = "https://music.youtube.com";
+const LIBRARY: &str = "FEmusic_liked_playlists";
 const CLIENT_VERSION: &str = "1.20261221.01.00";
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/137.0.0.0 Safari/537.36";
@@ -26,6 +27,51 @@ pub fn valid_id(id: &str) -> bool {
 pub struct Api {
     http: ureq::Agent,
     pub session: Option<Arc<Session>>,
+    pub(crate) on_status: Option<Arc<dyn Fn(Instant, Status) + Send + Sync>>,
+}
+
+// Only trust account signals in the response context. Public shelves
+// and a successful HTTP response alone don't establish account access.
+fn account_status(result: &Result<V>) -> Status {
+    let data = match result {
+        Ok(data) => data,
+        Err(e)
+            if matches!(
+                e.downcast_ref::<ureq::Error>(),
+                Some(ureq::Error::StatusCode(401))
+            ) =>
+        {
+            return Status::Expired;
+        }
+        Err(_) => return Status::Unverified,
+    };
+    let context = &data["responseContext"];
+    let logged_out = parse::find(context, "loggedOut")
+        .and_then(V::as_bool)
+        .or_else(|| data["loggedOut"].as_bool());
+    if let Some(out) = logged_out {
+        return if out {
+            Status::Expired
+        } else {
+            Status::Verified
+        };
+    }
+    if let Some(services) = context["serviceTrackingParams"].as_array() {
+        for param in services
+            .iter()
+            .filter_map(|s| s["params"].as_array())
+            .flatten()
+        {
+            if param["key"] == "logged_in" || param["key"] == "LOGGED_IN" {
+                match param["value"].as_str() {
+                    Some("1") => return Status::Verified,
+                    Some("0") => return Status::Expired,
+                    _ => (),
+                }
+            }
+        }
+    }
+    Status::Unverified
 }
 
 impl Api {
@@ -33,9 +79,26 @@ impl Api {
         Self {
             http: net::agent(15, 0),
             session,
+            on_status: None,
         }
     }
-    fn request(&self, path: &str, mut body: V) -> Result<V> {
+    pub fn check_session(&self) -> Status {
+        account_status(&self.fetch("browse", json!({"browseId":LIBRARY})))
+    }
+    fn request(&self, path: &str, body: V) -> Result<V> {
+        let started = Instant::now();
+        let result = self.fetch(path, body);
+        if self.session.is_some()
+            && let Some(report) = &self.on_status
+        {
+            let status = account_status(&result);
+            if status != Status::Unverified {
+                report(started, status);
+            }
+        }
+        result
+    }
+    fn fetch(&self, path: &str, mut body: V) -> Result<V> {
         let client = json!({"clientName":"WEB_REMIX","clientVersion":CLIENT_VERSION,"hl":"en","platform":"DESKTOP"});
         body["context"] = json!({"client":client,"user":{}});
         let mut req = self
@@ -55,8 +118,12 @@ impl Api {
                 .header("X-Goog-AuthUser", "0");
         }
         let response = match req.send(body.to_string()) {
-            Err(ureq::Error::StatusCode(401 | 403)) => {
-                bail!("YouTube denied access. Refresh your cookies in Settings.")
+            Err(e @ ureq::Error::StatusCode(401)) => {
+                return Err(e)
+                    .context("YouTube rejected this session. Import fresh cookies in Settings.");
+            }
+            Err(ureq::Error::StatusCode(403)) => {
+                bail!("YouTube denied this request. Retry or check your session in Settings.")
             }
             Err(ureq::Error::StatusCode(code)) => {
                 bail!("YouTube Music returned HTTP {code}. Try again.")
@@ -106,7 +173,7 @@ impl Api {
                     "Import cookies in Settings to open your library."
                 );
                 body["browseId"] = json!(match k {
-                    Kind::Playlist => "FEmusic_liked_playlists",
+                    Kind::Playlist => LIBRARY,
                     Kind::Album => "FEmusic_liked_albums",
                     Kind::Artist => "FEmusic_library_corpus_artists",
                     Kind::Song => "VLLM",
@@ -125,12 +192,11 @@ impl Api {
         if let Some(token) = more {
             body = json!({"continuation":token})
         }
-        let data = self.request(endpoint, body)?;
-        if matches!(view, View::Library(_))
-            && parse::find(&data, "loggedOut") == Some(&V::Bool(true))
-        {
+        let result = self.request(endpoint, body);
+        if matches!(view, View::Library(_)) && account_status(&result) == Status::Expired {
             bail!("YouTube signed you out. Import fresh cookies in Settings.");
         }
+        let data = result?;
         Ok(parse::page(&data, parent))
     }
 
@@ -279,6 +345,27 @@ fn lrclib(item: &Item) -> Result<Lyrics> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_evidence_distinguishes_expiry_from_unrelated_failures() {
+        for (out, expected) in [(true, Status::Expired), (false, Status::Verified)] {
+            let data = json!({"responseContext":{"mainAppWebResponseContext":{"loggedOut":out}}});
+            assert_eq!(account_status(&Ok(data)), expected);
+        }
+        let tracking = json!({"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"1"}]}]}});
+        assert_eq!(account_status(&Ok(tracking)), Status::Verified);
+        assert_eq!(
+            account_status(&Ok(json!({"contents":{"loggedOut":false}}))),
+            Status::Unverified
+        );
+        for (code, expected) in [
+            (401, Status::Expired),
+            (403, Status::Unverified),
+            (503, Status::Unverified),
+        ] {
+            let result = Err(ureq::Error::StatusCode(code)).context("Request failed");
+            assert_eq!(account_status(&result), expected);
+        }
+    }
     #[test]
     #[ignore = "opt-in live metadata only"]
     fn live_browse() {
