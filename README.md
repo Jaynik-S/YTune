@@ -15,6 +15,9 @@
   </a>
   <img src="https://img.shields.io/badge/platform-Windows%20ARM64%20%7C%20x64-1f1719" alt="Windows ARM64 and x64" />
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Win32-1f1719" alt="Built with Rust and Win32" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-1f1719" alt="MIT License" />
+  </a>
 </p>
 
 <p align="center">
@@ -219,7 +222,7 @@ cargo test --locked --lib update_install -- --ignored
 
 ## License & Credits
 
-No root `LICENSE` file is currently present in this repository (`Cargo.toml` sets `publish = false`). Add a license file before redistributing third-party builds.
+Licensed under the [MIT License](LICENSE). (`Cargo.toml` keeps `publish = false` since YTune is distributed as a standalone Windows binary rather than a crates.io crate.)
 
 YTune builds on native Windows APIs and open-source tools:
 
