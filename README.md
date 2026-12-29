@@ -28,8 +28,10 @@
   <a href="#build-from-source">Build</a>
 </p>
 
+https://github.com/user-attachments/assets/1af4c8b6-26d2-4995-bc29-7d8af9304d53
+
 <p align="center">
-  <img src="docs/assets/home.png" alt="YTune Home view displaying YouTube Music mixes and new releases in the dark Orbit theme" width="100%" />
+  <sub>146 ms native launch · instant <code>Ctrl+K</code> search · Now Playing &amp; synced LRCLIB lyrics · Windows 11 Mica/Acrylic backdrops · 0.0% idle CPU &amp; ~11.9 MiB private RAM.</sub>
 </p>
 
 ---
