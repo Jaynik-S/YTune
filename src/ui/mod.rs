@@ -39,6 +39,13 @@ const VOLUME: usize = 3;
 const HINT: usize = 4;
 const LYRICS: usize = 5;
 
+// Preserve sub-notch input from precision devices without scheduling frames.
+fn wheel_delta(remainder: &mut i32, delta: i32, distance: i32) -> i32 {
+    let total = *remainder + delta * distance;
+    *remainder = total % 120;
+    total / 120
+}
+
 struct Host {
     app: App,
     hwnd: HWND,
@@ -56,7 +63,8 @@ struct Host {
     h: i32,
     editing: bool,
     tip: bool,
-    wheel: i32,
+    scroll_remainder: i32,
+    volume_remainder: i32,
     seek: Option<f64>,
     max_scroll: i32,
     unmuted: i32,
@@ -85,7 +93,8 @@ impl Host {
             h: 0,
             editing: false,
             tip: false,
-            wheel: 0,
+            scroll_remainder: 0,
+            volume_remainder: 0,
             seek: None,
             max_scroll: 0,
             unmuted: 60,
@@ -583,26 +592,37 @@ impl Host {
             }
             WM_MOUSEWHEEL => {
                 self.menu = None;
-                self.wheel += (wp >> 16) as i16 as i32;
-                let steps = self.wheel / 120;
-                self.wheel %= 120;
+                let delta = (wp >> 16) as i16 as i32;
                 if volume_area(self.w, self.h).has(self.mouse) {
+                    let steps = wheel_delta(&mut self.volume_remainder, delta, 1);
                     self.volume(
                         self.app.cfg.volume as i32 + steps * self.app.cfg.volume_step as i32,
                     )?
-                } else if self.app.lyrics_visible()
-                    && self
-                        .app
-                        .words()
-                        .and_then(Option::as_ref)
-                        .is_some_and(|l| l.synced())
-                {
-                    self.lyric_offset = (self.lyric_offset - steps * 72).clamp(-20000, 20000);
-                    unsafe {
-                        SetTimer(self.hwnd, LYRICS, 3800, None);
-                    }
                 } else if !self.app.panel_collapsed {
-                    self.app.scroll = (self.app.scroll - steps * 94).clamp(0, self.max_scroll)
+                    let (offset, distance, min, max) = if self.app.lyrics_visible()
+                        && self
+                            .app
+                            .words()
+                            .and_then(Option::as_ref)
+                            .is_some_and(|l| l.synced())
+                    {
+                        unsafe {
+                            SetTimer(self.hwnd, LYRICS, 3800, None);
+                        }
+                        (&mut self.lyric_offset, 72, -20000, 20000)
+                    } else {
+                        (&mut self.app.scroll, 94, 0, self.max_scroll)
+                    };
+                    let dy = wheel_delta(&mut self.scroll_remainder, delta, distance);
+                    let next = (*offset - dy).clamp(min, max);
+                    if next != *offset {
+                        *offset = next;
+                        let left = rail(self.w);
+                        let body = R(left, TOP, self.w - left, self.h - TOP - BAR);
+                        unsafe {
+                            InvalidateRect(self.hwnd, &body.physical(self.dpi), 0);
+                        }
+                    }
                 }
             }
             WM_XBUTTONUP => self.invoke(if wp >> 16 == 1 {
@@ -732,5 +752,25 @@ impl Drop for Host {
                 DeleteObject(self.brush);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wheel_delta;
+
+    #[test]
+    fn precision_wheel_moves_before_a_full_notch_and_preserves_total_distance() {
+        let mut remainder = 0;
+        assert_eq!(wheel_delta(&mut remainder, 30, 94), 23);
+        assert_eq!(wheel_delta(&mut remainder, 90, 94), 71);
+        assert_eq!(wheel_delta(&mut remainder, -120, 94), -94);
+        assert_eq!(
+            (0..120)
+                .map(|_| wheel_delta(&mut remainder, -1, 72))
+                .sum::<i32>(),
+            -72
+        );
+        assert_eq!(remainder, 0);
     }
 }

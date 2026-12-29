@@ -111,15 +111,9 @@ fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result
             WS_EX_APPWINDOW,
             CLASS,
             w!("YTune"),
-            // An extended DWM frame can still paint WS_CAPTION buttons
-            // through the translucent client area. Keep native resizing and
-            // system commands, but let Frame::chrome own the caption.
-            WS_POPUP
-                | WS_THICKFRAME
-                | WS_SYSMENU
-                | WS_MINIMIZEBOX
-                | WS_MAXIMIZEBOX
-                | WS_CLIPCHILDREN,
+            // WS_SYSMENU makes DWM draw a second set of caption buttons
+            // through the extended glass frame. Retain native sizing and zoom.
+            (WS_OVERLAPPEDWINDOW & !WS_SYSMENU) | WS_CLIPCHILDREN,
             place.x,
             place.y,
             place.width,
@@ -194,6 +188,14 @@ fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result
             let code = GetMessageW(&mut msg, null_mut(), 0, 0);
             if code <= 0 {
                 break;
+            }
+            // Keep Alt+F4 available even without the native system menu.
+            if msg.message == WM_SYSKEYDOWN
+                && msg.wParam == VK_F4 as usize
+                && msg.lParam & (1 << 29) != 0
+            {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                continue;
             }
             if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
                 && HOST.with(|h| {
@@ -392,9 +394,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_XBUTTONUP
                 | WM_MOUSEWHEEL => {
                     let hover = msg == WM_MOUSEMOVE && host.drag.is_none() && !host.tip;
+                    let wheel = msg == WM_MOUSEWHEEL && host.menu.is_none() && !host.tip;
                     let previous = host.mouse;
                     let r = host.mouse_event(msg, wp, lp);
-                    if hover && r.is_ok() {
+                    if (hover || (wheel && !volume_area(host.w, host.h).has(host.mouse)))
+                        && r.is_ok()
+                    {
                         // The pointer only changes a control when crossing its
                         // bounds. Include parent rows and slider thumb overhang.
                         for hit in &host.hits {
