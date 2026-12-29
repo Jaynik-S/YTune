@@ -41,6 +41,8 @@ pub struct Deck {
     opened: bool,
     last_radio: Option<String>,
     pending_seek: Option<u64>,
+    #[cfg(test)]
+    offline: bool,
 }
 impl Deck {
     // Follow playback order (including shuffle). Repeat-one still allows manual skips.
@@ -59,6 +61,20 @@ impl Deck {
                     && self.cache.get(id).is_none()
             })
             .map(str::to_owned)
+    }
+    fn retain_matching_prefetch(&mut self, repeat: Repeat) {
+        let next = self.prefetch_target(repeat);
+        if self.flight.as_ref().map(|f| f.id.as_str()) != next.as_deref() {
+            self.flight = None;
+        }
+    }
+    fn is_foreground_flight(&self) -> bool {
+        self.loading
+            && self.player.is_none()
+            && self
+                .queue
+                .current()
+                .is_some_and(|song| self.flight.as_ref().is_some_and(|f| f.id == song.id))
     }
     #[cfg(test)]
     pub(crate) fn prime(&mut self, id: &str, url: String) {
@@ -99,6 +115,7 @@ impl App {
         }
         self.deck.radio = None;
         self.deck.last_radio = None;
+        self.deck.failed_prefetch.clear();
         self.deck.queue.start(tracks, at, self.cfg.shuffle);
         self.select(self.deck.queue.cursor)
     }
@@ -109,7 +126,7 @@ impl App {
         let id = song.id.clone();
         self.deck.queue.cursor = index;
         self.deck.clear_player();
-        self.deck.failed_prefetch.clear();
+        self.deck.failed_prefetch.retain(|failed| failed != &id);
         self.deck.retry = false;
         self.deck.playing = true;
         self.deck.loading = true;
@@ -119,10 +136,7 @@ impl App {
         self.want_lyrics();
         let result = if let Some(stream) = self.deck.cache.get(&id) {
             // A rapid skip to a prepared track can leave its successor in flight.
-            let next = self.deck.prefetch_target(self.cfg.repeat);
-            if self.deck.flight.as_ref().map(|f| &f.id) != next.as_ref() {
-                self.deck.flight = None;
-            }
+            self.deck.retain_matching_prefetch(self.cfg.repeat);
             self.open_stream(stream)
         } else {
             self.resolve(&id, false)
@@ -143,6 +157,10 @@ impl App {
             id: id.into(),
             cancel: cancel.clone(),
         });
+        #[cfg(test)]
+        if self.deck.offline {
+            return Ok(());
+        }
         let (dir, session, id) = (self.dir.clone(), self.api.session.clone(), id.to_string());
         work(self.send.clone(), move || {
             Event::Player(PlayerEvent::Resolved(
@@ -186,11 +204,14 @@ impl App {
         self.resolve(&id, true)
     }
     pub fn prefetch(&mut self) {
-        if !self.deck.opened {
-            return;
-        }
         if !self.deck.playing {
             self.deck.flight = None;
+            return;
+        }
+        if !self.deck.opened {
+            if !self.deck.is_foreground_flight() {
+                self.deck.retain_matching_prefetch(self.cfg.repeat);
+            }
             return;
         }
         if self.deck.queue.left() == 0 && self.cfg.autoplay && self.cfg.repeat == Repeat::Off {
@@ -215,6 +236,10 @@ impl App {
         self.deck.last_radio = Some(id.clone());
         let key = fastrand::u64(..);
         self.deck.radio = Some(key);
+        #[cfg(test)]
+        if self.deck.offline {
+            return;
+        }
         let api = self.api.clone();
         work(self.send.clone(), move || {
             Event::Player(PlayerEvent::Radio(key, api.radio(&id)))
@@ -388,18 +413,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Homepage, Settings};
+
+    fn item(id: &str) -> Item {
+        Item {
+            id: id.to_string(),
+            ..Item::default()
+        }
+    }
 
     fn deck(ids: &[&str]) -> Deck {
         let mut deck = Deck::default();
-        let songs = ids
-            .iter()
-            .map(|id| Item {
-                id: id.to_string(),
-                ..Item::default()
-            })
-            .collect();
-        deck.queue.start(songs, 0, false);
+        deck.queue
+            .start(ids.iter().copied().map(item).collect(), 0, false);
         deck
+    }
+
+    fn offline_app(ids: &[&str]) -> App {
+        let dir = std::env::temp_dir().join(format!("ytune-playback-{}", fastrand::u64(..)));
+        let cfg = Settings {
+            homepage: Homepage::Library,
+            ..Settings::default()
+        };
+        let mut app = App::new(dir, cfg, Arc::new(|_| {}));
+        app.deck = deck(ids);
+        app.deck.offline = true;
+        app.deck.playing = true;
+        app.deck.opened = true;
+        app
+    }
+
+    fn flight(app: &App, id: &str) -> u64 {
+        let job = app.deck.flight.as_ref().unwrap();
+        assert_eq!(job.id, id);
+        job.key
     }
 
     #[test]
@@ -430,5 +477,119 @@ mod tests {
         assert!(d.prefetch_target(Repeat::One).is_none());
         assert_eq!(d.prefetch_target(Repeat::All).as_deref(), Some("a"));
         assert!(deck(&["a", "a"]).prefetch_target(Repeat::All).is_none());
+    }
+
+    #[test]
+    fn explicit_selection_reuses_matching_lookup_and_replaces_others() {
+        let mut app = offline_app(&["a", "b", "c"]);
+        app.prefetch();
+        let b = flight(&app, "b");
+        app.select(1).unwrap();
+        app.prefetch();
+        assert_eq!(flight(&app, "b"), b);
+        app.select(2).unwrap();
+        let c = flight(&app, "c");
+        assert_ne!(b, c);
+        assert!(
+            app.player_event(PlayerEvent::Resolved(c, Err(anyhow::anyhow!("failed"))))
+                .is_err()
+        );
+        assert!(!app.deck.playing && !app.deck.loading && app.deck.flight.is_none());
+    }
+
+    #[test]
+    fn failed_prefetch_stays_skipped_until_selected_or_queue_replaced() {
+        let mut app = offline_app(&["a", "b", "c", "d"]);
+        app.prefetch();
+        let b = flight(&app, "b");
+        app.prefetch();
+        assert_eq!(flight(&app, "b"), b);
+        app.player_event(PlayerEvent::Resolved(b, Ok(Stream::fixture("b".into()))))
+            .unwrap();
+        let c = flight(&app, "c");
+        app.player_event(PlayerEvent::Resolved(c, Err(anyhow::anyhow!("failed"))))
+            .unwrap();
+        assert!(app.deck.flight.is_none());
+        // Expire b so the test exercises select without opening a real audio device.
+        app.deck.cache.forget("b");
+        app.select(1).unwrap();
+        assert_eq!(app.deck.prefetch_target(Repeat::Off).as_deref(), Some("d"));
+        app.select(2).unwrap();
+        flight(&app, "c");
+        assert!(app.deck.failed_prefetch.is_empty());
+        app.deck.failed_prefetch.push("b".into());
+        app.start(vec![item("x"), item("b")], 0).unwrap();
+        assert!(app.deck.failed_prefetch.is_empty());
+    }
+
+    #[test]
+    fn edits_while_opening_cancel_only_obsolete_speculative_work() {
+        let mut app = offline_app(&["a", "b", "c"]);
+        app.deck.prime("b", "b".into());
+        app.prefetch();
+        let c = flight(&app, "c");
+        app.deck.queue.cursor = 1;
+        app.deck.clear_player();
+        app.deck.playing = true;
+        app.deck.loading = true;
+        app.prefetch();
+        assert_eq!(flight(&app, "c"), c);
+        app.deck.queue.add(item("x"), true);
+        app.prefetch();
+        assert!(app.deck.flight.is_none());
+        app.select(2).unwrap();
+        let x = flight(&app, "x");
+        app.deck.queue.remove(0);
+        app.prefetch();
+        assert_eq!(flight(&app, "x"), x);
+    }
+
+    #[test]
+    fn only_repeat_off_extends_radio_and_prepares_distinct_tracks() {
+        let mut app = offline_app(&["a", "b"]);
+        app.cfg.autoplay = true;
+        app.deck.queue.cursor = 1;
+        app.cfg.repeat = Repeat::All;
+        app.prefetch();
+        assert!(app.deck.radio.is_none());
+        let a = flight(&app, "a");
+        app.player_event(PlayerEvent::Resolved(a, Ok(Stream::fixture("a".into()))))
+            .unwrap();
+        assert!(app.deck.flight.is_none());
+        app.cfg.repeat = Repeat::One;
+        app.prefetch();
+        assert!(app.deck.radio.is_none() && app.deck.flight.is_none());
+        app.cfg.repeat = Repeat::Off;
+        app.prefetch();
+        let key = app.deck.radio.unwrap();
+        app.player_event(PlayerEvent::Radio(
+            key,
+            Ok(vec![item("b"), item("c"), item("c"), item("d")]),
+        ))
+        .unwrap();
+        let c = flight(&app, "c");
+        app.player_event(PlayerEvent::Resolved(c, Ok(Stream::fixture("c".into()))))
+            .unwrap();
+        flight(&app, "d");
+    }
+
+    #[test]
+    fn pause_discards_late_results_and_stop_prevents_autoplay() {
+        let mut app = offline_app(&["a", "b"]);
+        app.prefetch();
+        let b = flight(&app, "b");
+        app.deck.playing = false;
+        app.prefetch();
+        assert!(app.deck.flight.is_none());
+        app.player_event(PlayerEvent::Resolved(b, Ok(Stream::fixture("b".into()))))
+            .unwrap();
+        app.player_event(PlayerEvent::Resolved(b, Err(anyhow::anyhow!("late"))))
+            .unwrap();
+        assert!(app.deck.cache.get("b").is_none() && app.deck.failed_prefetch.is_empty());
+        app.cfg.autoplay = true;
+        app.deck.queue.cursor = 1;
+        app.deck.stop();
+        app.prefetch();
+        assert!(app.deck.flight.is_none() && app.deck.radio.is_none());
     }
 }
