@@ -219,7 +219,7 @@ mod tests {
     }
     #[test]
     fn imports_expiry_metadata_and_loads_legacy_headers_without_dates() {
-        let dir = std::env::temp_dir().join(format!("pear-legacy-{}", fastrand::u64(..)));
+        let dir = std::env::temp_dir().join(format!("ytune-legacy-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
         let legacy = protect(b"SAPISID=fixture", true).unwrap();
         fs::write(dir.join("session.dpapi"), legacy).unwrap();
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn windows_account_roundtrip() {
         let s = Session::parse("Cookie: __Secure-3PAPISID=h; SID=not-a-secret").unwrap();
-        let dir = std::env::temp_dir().join(format!("pear-auth-{}", fastrand::u64(..)));
+        let dir = std::env::temp_dir().join(format!("ytune-auth-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
         s.save(&dir).unwrap();
         assert!(

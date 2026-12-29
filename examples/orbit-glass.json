@@ -1,0 +1,17 @@
+{
+  "name": "Orbit Glass",
+  "background": "#0e0a0b",
+  "surface": "#161012",
+  "text": "#ffffff",
+  "accent": "#ff163c",
+  "accent_text": "#ff5c77",
+  "muted": "#c2b8ba",
+  "rail": "#130d0f",
+  "popup": "#1a1315",
+  "selected": "#2d161b",
+  "field": "#1f1719",
+  "hover": "#261c1e",
+  "line": "#322427",
+  "background_opacity": 30,
+  "surface_opacity": 44
+}

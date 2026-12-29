@@ -1,23 +1,23 @@
 # Opt-in Windows smoke test. Uses only temporary players and an isolated profile.
 $ErrorActionPreference = 'Stop'
-$source = (Resolve-Path "$PSScriptRoot\..\target\release\pearlite.exe").Path
+$source = (Resolve-Path "$PSScriptRoot\..\target\release\ytune.exe").Path
 $mutex = $null
-if ([Threading.Mutex]::TryOpenExisting('Local\PearLiteNative.Instance.1', [ref]$mutex)) {
+if ([Threading.Mutex]::TryOpenExisting('Local\YTune.Instance.1', [ref]$mutex)) {
     $mutex.Dispose()
-    throw 'Close PearLite before running this test.'
+    throw 'Close YTune before running this test.'
 }
-$root = Join-Path ([IO.Path]::GetTempPath()) "PearLite test $([Guid]::NewGuid())"
+$root = Join-Path ([IO.Path]::GetTempPath()) "YTune test $([Guid]::NewGuid())"
 $player = Join-Path $root 'Test Player.exe'
-$profileDir = Join-Path $root 'PearLiteNative'
-$staging = Join-Path $root '.pearlite-update-000000000000002a'
+$profileDir = Join-Path $root 'YTune'
+$staging = Join-Path $root '.ytune-update-000000000000002a'
 $worker = Join-Path $staging 'Test Player.exe'
 $next = Join-Path $staging 'new.bin'
 $original = $env:LOCALAPPDATA
-if (-not ('PearTestWindows' -as [type])) {
+if (-not ('YTuneTestWindows' -as [type])) {
     Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-public static class PearTestWindows {
+public static class YTuneTestWindows {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     public static extern IntPtr FindWindow(string cls, IntPtr title);
     [DllImport("user32.dll")]
@@ -28,9 +28,9 @@ public static class PearTestWindows {
 "@
 }
 function Get-TestWindow {
-    $handle = [PearTestWindows]::FindWindow('PearLiteNative.Window.1', 0)
+    $handle = [YTuneTestWindows]::FindWindow('YTune.Window.1', 0)
     $processId = 0
-    [void][PearTestWindows]::GetWindowThreadProcessId($handle, [ref]$processId)
+    [void][YTuneTestWindows]::GetWindowThreadProcessId($handle, [ref]$processId)
     if ($processId) {
         $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
         if ($process.Path -eq $player) { return $process }
@@ -45,10 +45,10 @@ function Wait-TestWindow {
     throw 'Isolated player did not open'
 }
 function Close-TestWindow($window) {
-    $handle = [PearTestWindows]::FindWindow('PearLiteNative.Window.1', 0)
+    $handle = [YTuneTestWindows]::FindWindow('YTune.Window.1', 0)
     $processId = 0
-    [void][PearTestWindows]::GetWindowThreadProcessId($handle, [ref]$processId)
-    if ($processId -ne $window.Id -or -not [PearTestWindows]::PostMessage($handle, 16, 0, 0) -or -not $window.WaitForExit(5000)) {
+    [void][YTuneTestWindows]::GetWindowThreadProcessId($handle, [ref]$processId)
+    if ($processId -ne $window.Id -or -not [YTuneTestWindows]::PostMessage($handle, 16, 0, 0) -or -not $window.WaitForExit(5000)) {
         throw 'Isolated player did not close'
     }
 }
@@ -74,7 +74,7 @@ try {
         if ($case -eq 'tampered') { [IO.File]::AppendAllText($next, 'modified') }
         Start-Process -FilePath $player -WindowStyle Hidden
         $parent = Wait-TestWindow
-        $helper = Start-Process -FilePath $worker -WindowStyle Hidden -PassThru -ArgumentList '--pearlite-apply',$parent.Id,$digest
+        $helper = Start-Process -FilePath $worker -WindowStyle Hidden -PassThru -ArgumentList '--ytune-apply',$parent.Id,$digest
         Start-Sleep -Milliseconds 250
         if ($helper.HasExited -or -not (Test-Path -LiteralPath $next)) { throw 'Helper failed to wait' }
         Close-TestWindow $parent
@@ -94,7 +94,7 @@ try {
     $window = Get-TestWindow
     if ($window) { Close-TestWindow $window }
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($root)) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
-        [IO.Path]::GetFileName($root) -match '^PearLite test [a-f0-9-]{36}$') {
+        [IO.Path]::GetFileName($root) -match '^YTune test [a-f0-9-]{36}$') {
         Remove-Item -LiteralPath $root -Recurse -Force
     }
 }

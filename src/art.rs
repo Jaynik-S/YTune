@@ -202,7 +202,7 @@ mod tests {
     use super::*;
     #[test]
     fn eviction_only_removes_cached_art() {
-        let dir = std::env::temp_dir().join(format!("pear-art-{}", fastrand::u64(..)));
+        let dir = std::env::temp_dir().join(format!("ytune-art-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
         for name in ["a.art", "b.art", "other.json"] {
             fs::write(dir.join(name), [0; 12]).unwrap()
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn pixel_budget() {
         let mut cache = Art::new(
-            std::env::temp_dir().join(format!("pear-mem-{}", fastrand::u64(..))),
+            std::env::temp_dir().join(format!("ytune-mem-{}", fastrand::u64(..))),
             |_| {},
         );
         for i in 0..100 {

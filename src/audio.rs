@@ -186,17 +186,17 @@ mod tests {
     use std::{sync::mpsc, thread, time::Duration};
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
     #[test]
-    #[ignore = "set PEARLITE_TEST_AUDIO to a generated 12-second test tone URI"]
+    #[ignore = "set YTUNE_TEST_AUDIO to a generated 12-second test tone URI"]
     fn native_audio() {
         unsafe { RoInitialize(RO_INIT_MULTITHREADED).unwrap() };
         let (tx, rx) = mpsc::channel();
         let song = Item {
-            title: "PearLite audio check".into(),
+            title: "YTune audio check".into(),
             subtitle: "Synthesized tone".into(),
             ..Item::default()
         };
         let player = Player::open(
-            &std::env::var("PEARLITE_TEST_AUDIO").unwrap(),
+            &std::env::var("YTUNE_TEST_AUDIO").unwrap(),
             &song,
             0,
             move |e| {

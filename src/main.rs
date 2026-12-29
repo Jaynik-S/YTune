@@ -1,11 +1,11 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(not(windows))]
-compile_error!("PearLite requires Windows.");
+compile_error!("YTune requires Windows.");
 
 #[cfg(windows)]
 fn main() {
-    if let Err(e) = pearlite::ui::run() {
+    if let Err(e) = ytune::ui::run() {
         use windows_sys::{
             Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
             core::w,
@@ -15,7 +15,7 @@ fn main() {
             MessageBoxW(
                 std::ptr::null_mut(),
                 message.as_ptr(),
-                w!("PearLite"),
+                w!("YTune"),
                 MB_ICONERROR,
             );
         }

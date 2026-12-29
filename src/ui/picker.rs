@@ -10,8 +10,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-const COOKIE: &str = "--pick-pearlite-cookies";
-const THEME: &str = "--pick-pearlite-theme";
+const COOKIE: &str = "--pick-ytune-cookies";
+const THEME: &str = "--pick-ytune-theme";
 
 pub(super) fn mode() -> Option<bool> {
     match env::args_os().nth(1)?.to_str()? {
@@ -26,7 +26,7 @@ pub(super) fn show(owner: HWND, theme: bool) -> Result<()> {
     }
     let mut path = vec![0u16; 32768];
     let filter = wide(if theme {
-        "PearLite theme\0*.json\0All files\0*.*\0"
+        "YTune theme\0*.json\0All files\0*.*\0"
     } else {
         "Netscape cookies\0*.txt\0All files\0*.*\0"
     });

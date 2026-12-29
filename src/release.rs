@@ -42,13 +42,13 @@ struct ApiAsset {
 }
 
 pub fn installed_build() -> u64 {
-    option_env!("PEARLITE_BUILD")
+    option_env!("YTUNE_BUILD")
         .and_then(parse_build_number)
         .unwrap_or(0)
 }
 
 pub fn repository() -> Option<&'static str> {
-    option_env!("PEARLITE_REPOSITORY").filter(|s| valid_repository(s))
+    option_env!("YTUNE_REPOSITORY").filter(|s| valid_repository(s))
 }
 
 pub fn check() -> Result<Option<Release>> {
@@ -62,7 +62,7 @@ pub fn check() -> Result<Option<Release>> {
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
         .map_err(|error| match error {
-            ureq::Error::StatusCode(404) => anyhow::anyhow!("No public PearLite release found."),
+            ureq::Error::StatusCode(404) => anyhow::anyhow!("No public YTune release found."),
             ureq::Error::StatusCode(403 | 429) => {
                 anyhow::anyhow!("GitHub refused the check. Try again later.")
             }
@@ -97,9 +97,9 @@ pub fn download(release: &Release, path: &Path) -> Result<()> {
 
 fn target_asset() -> Result<&'static str> {
     if cfg!(target_arch = "aarch64") {
-        Ok("pearlite-windows-arm64.exe")
+        Ok("ytune-windows-arm64.exe")
     } else if cfg!(target_arch = "x86_64") {
-        Ok("pearlite-windows-x64.exe")
+        Ok("ytune-windows-x64.exe")
     } else {
         bail!("Updates are only available for Windows ARM64 and x64.")
     }
@@ -288,12 +288,12 @@ mod tests {
     }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("pear-release-{}-{name}", fastrand::u64(..)))
+        std::env::temp_dir().join(format!("ytune-release-{}-{name}", fastrand::u64(..)))
     }
 
     #[test]
     fn validates_repository_format() {
-        for valid in ["octocat/hello-world", "my-org/pear.lite_2", "a/b"] {
+        for valid in ["octocat/hello-world", "my-org/y.tune_2", "a/b"] {
             assert!(valid_repository(valid), "expected valid: {valid}");
         }
         for invalid in [
@@ -352,14 +352,14 @@ mod tests {
             "prerelease": false,
             "assets": [
                 {
-                    "name": "pearlite-windows-x64.exe",
+                    "name": "ytune-windows-x64.exe",
                     "size": 6,
                     "state": "uploaded",
                     "digest": format!("sha256:{upper_digest}"),
                     "browser_download_url": "https://evil.example/payload.exe"
                 },
                 {
-                    "name": "pearlite-windows-arm64.exe",
+                    "name": "ytune-windows-arm64.exe",
                     "size": 6,
                     "state": "uploaded",
                     "digest": format!("sha256:{digest}")
@@ -368,7 +368,7 @@ mod tests {
         });
         let body = serde_json::to_vec(&json).unwrap();
 
-        let rel = parse_release(&body, "org/pearlite", "pearlite-windows-x64.exe", 9)
+        let rel = parse_release(&body, "org/ytune", "ytune-windows-x64.exe", 9)
             .unwrap()
             .unwrap();
         assert_eq!(rel.build, 10);
@@ -376,16 +376,16 @@ mod tests {
         assert_eq!(rel.size, 6);
         assert_eq!(
             rel.url,
-            "https://github.com/org/pearlite/releases/download/build-10/pearlite-windows-x64.exe"
+            "https://github.com/org/ytune/releases/download/build-10/ytune-windows-x64.exe"
         );
 
         assert!(
-            parse_release(&body, "org/pearlite", "pearlite-windows-x64.exe", 10)
+            parse_release(&body, "org/ytune", "ytune-windows-x64.exe", 10)
                 .unwrap()
                 .is_none()
         );
         assert!(
-            parse_release(&body, "org/pearlite", "pearlite-windows-x64.exe", 12)
+            parse_release(&body, "org/ytune", "ytune-windows-x64.exe", 12)
                 .unwrap()
                 .is_none()
         );
@@ -411,44 +411,44 @@ mod tests {
             }),
             serde_json::json!({
                 "tag_name": "build-5",
-                "assets": [{ "name": "pearlite-windows-arm64.exe", "size": 2, "digest": digest }]
+                "assets": [{ "name": "ytune-windows-arm64.exe", "size": 2, "digest": digest }]
             }),
             serde_json::json!({
                 "tag_name": "build-5",
-                "assets": [{ "name": "pearlite-windows-x64.exe", "size": 2, "state": "starter", "digest": digest }]
+                "assets": [{ "name": "ytune-windows-x64.exe", "size": 2, "state": "starter", "digest": digest }]
             }),
             serde_json::json!({
                 "tag_name": "build-5",
-                "assets": [{ "name": "pearlite-windows-x64.exe", "size": 2 }]
+                "assets": [{ "name": "ytune-windows-x64.exe", "size": 2 }]
             }),
             serde_json::json!({
                 "tag_name": "build-5",
-                "assets": [{ "name": "pearlite-windows-x64.exe", "size": 2, "digest": "sha512:abc" }]
+                "assets": [{ "name": "ytune-windows-x64.exe", "size": 2, "digest": "sha512:abc" }]
             }),
             serde_json::json!({
                 "tag_name": "build-5",
-                "assets": [{ "name": "pearlite-windows-x64.exe", "size": 2, "digest": "sha256:nothex" }]
+                "assets": [{ "name": "ytune-windows-x64.exe", "size": 2, "digest": "sha256:nothex" }]
             }),
             serde_json::json!({
                 "tag_name": "build-5",
-                "assets": [{ "name": "pearlite-windows-x64.exe", "size": 0, "digest": digest }]
+                "assets": [{ "name": "ytune-windows-x64.exe", "size": 0, "digest": digest }]
             }),
             serde_json::json!({
                 "tag_name": "build-5",
-                "assets": [{ "name": "pearlite-windows-x64.exe", "size": MAX_ASSET_BYTES + 1, "digest": digest }]
+                "assets": [{ "name": "ytune-windows-x64.exe", "size": MAX_ASSET_BYTES + 1, "digest": digest }]
             }),
             serde_json::json!({
                 "tag_name": "build-5",
                 "assets": [
-                    { "name": "pearlite-windows-x64.exe", "size": 2, "digest": digest },
-                    { "name": "pearlite-windows-x64.exe", "size": 2, "digest": digest }
+                    { "name": "ytune-windows-x64.exe", "size": 2, "digest": digest },
+                    { "name": "ytune-windows-x64.exe", "size": 2, "digest": digest }
                 ]
             }),
         ];
         for case in cases {
             let body = serde_json::to_vec(&case).unwrap();
             assert!(
-                parse_release(&body, "org/pearlite", "pearlite-windows-x64.exe", 1).is_err(),
+                parse_release(&body, "org/ytune", "ytune-windows-x64.exe", 1).is_err(),
                 "expected error for {case}"
             );
         }
@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn streams_valid_download_and_cleans_up_on_errors() {
-        let payload = b"pearlite-binary-fixture";
+        let payload = b"ytune-binary-fixture";
         let digest = sha256_hex(payload);
 
         let ok_path = temp_path("ok.exe");
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn enforces_max_asset_cap_and_rejects_oversized_metadata() {
         let huge = vec![b' '; MAX_METADATA_BYTES as usize + 1];
-        assert!(parse_release(&huge, "org/pearlite", "pearlite-windows-x64.exe", 0).is_err());
+        assert!(parse_release(&huge, "org/ytune", "ytune-windows-x64.exe", 0).is_err());
 
         let path = temp_path("too-big.exe");
         let digest = "a".repeat(64);

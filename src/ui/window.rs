@@ -14,7 +14,7 @@ use windows_sys::{
 };
 
 thread_local! {static HOST:RefCell<Option<Host>>=const{RefCell::new(None)};}
-const CLASS: *const u16 = w!("PearLiteNative.Window.1");
+const CLASS: *const u16 = w!("YTune.Window.1");
 
 pub fn run() -> Result<()> {
     if crate::update::run_helper()? {
@@ -25,8 +25,8 @@ pub fn run() -> Result<()> {
         if let Some(theme) = picker::mode() {
             return picker::show(FindWindowW(CLASS, null()), theme);
         }
-        let mutex = CreateMutexW(null(), 0, w!("Local\\PearLiteNative.Instance.1"));
-        ensure!(!mutex.is_null(), "Could not initialize PearLite.");
+        let mutex = CreateMutexW(null(), 0, w!("Local\\YTune.Instance.1"));
+        ensure!(!mutex.is_null(), "Could not initialize YTune.");
         if GetLastError() == ERROR_ALREADY_EXISTS {
             for _ in 0..30 {
                 let existing = FindWindowW(CLASS, null());
@@ -110,7 +110,7 @@ fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
             CLASS,
-            w!("PearLite"),
+            w!("YTune"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             place.x,
             place.y,
@@ -441,7 +441,7 @@ mod tests {
     #[ignore = "opens a temporary Settings window in an unconfigured local build"]
     fn window_update_check() {
         assert!(crate::release::repository().is_none());
-        let dir = std::env::temp_dir().join(format!("pear-settings-{}", fastrand::u64(..)));
+        let dir = std::env::temp_dir().join(format!("ytune-settings-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
         Settings {
             homepage: crate::config::Homepage::Library,
@@ -474,8 +474,8 @@ mod tests {
             let y = px(r.1 + r.3 / 2, host.dpi);
             host.mouse_event(WM_LBUTTONDOWN, 0, ((y << 16) | x) as isize)?;
             assert!(matches!(
-                host.app.pear_update,
-                crate::app::PearUpdate::Checking
+                host.app.app_update,
+                crate::app::AppUpdate::Checking
             ));
             let hwnd = host.hwnd as usize;
             thread::spawn(move || {
@@ -488,7 +488,7 @@ mod tests {
         })
         .unwrap();
         let host = HOST.with(|h| h.borrow_mut().take().unwrap());
-        assert!(matches!(host.app.pear_update, crate::app::PearUpdate::Idle));
+        assert!(matches!(host.app.app_update, crate::app::AppUpdate::Idle));
         assert!(!host.app.updating);
         assert!(host.app.notice.as_ref().unwrap().1.contains("local build"));
         drop(host);
@@ -499,10 +499,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "interactive Windows run with PEARLITE_TEST_AUDIO set to a generated 12-second test tone URI"]
+    #[ignore = "interactive Windows run with YTUNE_TEST_AUDIO set to a generated 12-second test tone URI"]
     fn window_queue() {
-        let uri = std::env::var("PEARLITE_TEST_AUDIO").unwrap();
-        let dir = std::env::temp_dir().join(format!("pearlite-window-{}", fastrand::u64(..)));
+        let uri = std::env::var("YTUNE_TEST_AUDIO").unwrap();
+        let dir = std::env::temp_dir().join(format!("ytune-window-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
         unsafe {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

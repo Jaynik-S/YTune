@@ -16,12 +16,12 @@ use windows_sys::Win32::{
     System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
 };
 
-const APPLY: &str = "--pearlite-apply";
-const RESTART: &str = "--pearlite-restarted";
-const RESTORED: &str = "--pearlite-restored";
+const APPLY: &str = "--ytune-apply";
+const RESTART: &str = "--ytune-restarted";
+const RESTORED: &str = "--ytune-restored";
 
 fn directory(player: &Path, id: u64) -> PathBuf {
-    player.with_file_name(format!(".pearlite-update-{id:016x}"))
+    player.with_file_name(format!(".ytune-update-{id:016x}"))
 }
 
 fn retry<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
@@ -68,7 +68,7 @@ pub struct Staged {
 pub fn stage(release: Release) -> Result<Staged> {
     let player = env::current_exe()?;
     let dir = directory(&player, fastrand::u64(..));
-    fs::create_dir(&dir).context("Move PearLite to a writable folder to update.")?;
+    fs::create_dir(&dir).context("Move YTune to a writable folder to update.")?;
     let staged = Staged {
         helper: dir.join(player.file_name().context("Missing player name")?),
         dir,
@@ -120,7 +120,7 @@ fn wait_for_exit(pid: u32) -> Result<()> {
         CloseHandle(handle);
         ensure!(
             status == WAIT_OBJECT_0,
-            "PearLite did not exit. Update cancelled."
+            "YTune did not exit. Update cancelled."
         );
     }
     Ok(())
@@ -178,7 +178,7 @@ fn install(player: &Path, id: u64, expected: &str) -> Result<()> {
     }
     if let Err(e) = start_and_confirm(player, id) {
         retry(|| fs::rename(&backup, player))
-            .with_context(|| format!("Restore PearLite manually from {}", backup.display()))?;
+            .with_context(|| format!("Restore YTune manually from {}", backup.display()))?;
         return Err(e);
     }
     let _ = retry(|| fs::remove_file(&backup));
@@ -203,7 +203,7 @@ pub fn run_helper() -> Result<bool> {
     let id = dir
         .file_name()
         .and_then(|s| s.to_str())
-        .and_then(|s| s.strip_prefix(".pearlite-update-"))
+        .and_then(|s| s.strip_prefix(".ytune-update-"))
         .and_then(|s| u64::from_str_radix(s, 16).ok())
         .context("Invalid staging folder")?;
     let player = dir
@@ -226,7 +226,7 @@ pub fn run_helper() -> Result<bool> {
             .arg(RESTORED)
             .arg(id.to_string())
             .spawn()
-            .context("Update failed. Please reopen PearLite.")?;
+            .context("Update failed. Please reopen YTune.")?;
     }
     Ok(true)
 }
@@ -257,7 +257,7 @@ pub fn confirm_startup() -> Option<&'static str> {
     Some(if restored {
         "Update failed. Your previous version is still installed."
     } else {
-        "PearLite updated."
+        "YTune updated."
     })
 }
 #[cfg(test)]
@@ -269,7 +269,7 @@ mod tests {
         if cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
             validate_image(&env::current_exe().unwrap()).unwrap();
         }
-        let path = env::temp_dir().join(format!("pear-image-{}", fastrand::u64(..)));
+        let path = env::temp_dir().join(format!("ytune-image-{}", fastrand::u64(..)));
         fs::write(&path, b"truncated").unwrap();
         assert!(validate_image(&path).is_err());
         let mut image = [0; 70];

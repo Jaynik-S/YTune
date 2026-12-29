@@ -1,9 +1,9 @@
 use super::draw::*;
 use crate::{
-    app::{App, PearUpdate, SongAction},
+    app::{App, AppUpdate, SongAction},
     art::Art,
     auth::Status,
-    config::{Backdrop, Homepage, Repeat},
+    config::{Backdrop, Homepage, Repeat, Theme},
     model::*,
 };
 use std::ops::Deref;
@@ -226,7 +226,7 @@ impl Frame<'_> {
         self.fill(R(s - 1, 0, 1, h - BAR), p.line);
         self.fill(R(s, TOP - 1, w - s, 1), p.line);
         if s > 90 {
-            self.label(R(56, 0, 124, TOP), "PearLite", 19, p.text)
+            self.bold(R(58, 0, 122, TOP), "YTune", 19, p.text)
         }
         for (x, enabled, ch, act, tip) in [
             (
@@ -300,7 +300,7 @@ impl Frame<'_> {
             let r = R(w - i * 46, 0, 46, TOP - 1);
             let over = self.hit(r, act, "");
             if over {
-                self.fill(r, if i == 1 { 0xc42b40 } else { p.hover })
+                self.fill(r, if i == 1 { 0xe40028 } else { p.hover })
             }
             self.icon(r, g, 11, if i == 1 && over { 0xffffff } else { p.text })
         }
@@ -1180,29 +1180,29 @@ impl Frame<'_> {
         y += 42;
         let build = crate::release::installed_build();
         let version = if build == 0 {
-            format!("PearLite  ·  v{} (local)", env!("CARGO_PKG_VERSION"))
+            format!("YTune  ·  v{} (local)", env!("CARGO_PKG_VERSION"))
         } else {
-            format!("PearLite  ·  Build {build}")
+            format!("YTune  ·  Build {build}")
         };
-        let (button, detail) = match &a.pear_update {
-            PearUpdate::Idle if crate::release::repository().is_none() => (
+        let (button, detail) = match &a.app_update {
+            AppUpdate::Idle if crate::release::repository().is_none() => (
                 "Check for updates",
                 "Install a GitHub release to enable updates.".into(),
             ),
-            PearUpdate::Idle => (
+            AppUpdate::Idle => (
                 "Check for updates",
                 "Checks GitHub only when you click.".into(),
             ),
-            PearUpdate::Checking => ("Checking…", "Looking for a newer build on GitHub.".into()),
-            PearUpdate::Available(new) => (
+            AppUpdate::Checking => ("Checking…", "Looking for a newer build on GitHub.".into()),
+            AppUpdate::Available(new) => (
                 "Update & restart",
                 format!("Build {} available. Restarting stops playback.", new.build),
             ),
-            PearUpdate::Downloading => (
+            AppUpdate::Downloading => (
                 "Downloading…",
-                "PearLite will restart after verification.".into(),
+                "YTune will restart after verification.".into(),
             ),
-            PearUpdate::Restarting => ("Restarting…", "Installing the verified update.".into()),
+            AppUpdate::Restarting => ("Restarting…", "Installing the verified update.".into()),
         };
         self.label(R(x, y, w - 170, 23), &version, 14, p.text);
         self.text(R(x, y + 24, w - 170, 24), &detail, 12, p.soft);
@@ -1210,7 +1210,7 @@ impl Frame<'_> {
             R(end - 154, y + 6, 154, 34),
             button,
             Act::UpdatePlayer,
-            matches!(a.pear_update, PearUpdate::Available(_)),
+            matches!(a.app_update, AppUpdate::Available(_)),
         );
         y += 62;
         self.label(R(x, y, w - 160, 23), "yt-dlp", 14, p.text);
@@ -1245,7 +1245,7 @@ impl Frame<'_> {
         let hint = match a.cfg.backdrop {
             Backdrop::Solid => "Lowest GPU usage. Effects require Windows 11 22H2 or later.",
             Backdrop::Mica => "Tint the window with your desktop wallpaper.",
-            Backdrop::Acrylic => "Blur windows behind PearLite. Uses more GPU and battery.",
+            Backdrop::Acrylic => "Blur windows behind YTune. Uses more GPU and battery.",
         };
         self.text(R(x, y + 23, w - 270, 22), hint, 13, p.soft);
         for (offset, label, mode) in [
@@ -1261,7 +1261,14 @@ impl Frame<'_> {
             );
         }
         y += 60;
-        for (index, name, color) in std::iter::once((None, "Graphite", 0xc1e893)).chain(
+        let default_theme = Theme::default();
+        let default_accent = default_theme.colors().unwrap_or([0; 4])[3];
+        for (index, name, color) in std::iter::once((
+            None,
+            default_theme.name.as_str(),
+            default_accent,
+        ))
+        .chain(
             a.cfg
                 .themes
                 .iter()
@@ -1406,7 +1413,7 @@ mod tests {
     fn expired_banner_keeps_import_visible_while_scrolling() {
         assert_eq!(date(Some(0)), "1970-01-01");
         assert_eq!(date(Some(u64::MAX)), "Unknown");
-        let dir = std::env::temp_dir().join(format!("pear-banner-{}", fastrand::u64(..)));
+        let dir = std::env::temp_dir().join(format!("ytune-banner-{}", fastrand::u64(..)));
         let cfg = Settings {
             homepage: Homepage::Library,
             ..Settings::default()

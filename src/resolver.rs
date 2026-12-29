@@ -374,7 +374,7 @@ mod tests {
     #[test]
     #[ignore = "downloads the official yt-dlp release to an isolated temporary directory"]
     fn update_install() {
-        let dir = env::temp_dir().join(format!("pear-update-{}", fastrand::u64(..)));
+        let dir = env::temp_dir().join(format!("ytune-update-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
         update(&dir).unwrap();
         assert_eq!(locate(&dir), Some(dir.join("yt-dlp.exe")));

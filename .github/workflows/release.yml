@@ -14,7 +14,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: pearlite-release
+  group: ytune-release
   cancel-in-progress: false
 
 jobs:
@@ -30,14 +30,14 @@ jobs:
           - arch: x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
-            asset: pearlite-windows-x64.exe
+            asset: ytune-windows-x64.exe
           - arch: arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
-            asset: pearlite-windows-arm64.exe
+            asset: ytune-windows-arm64.exe
     env:
-      PEARLITE_REPOSITORY: ${{ github.repository }}
-      PEARLITE_BUILD: ${{ github.run_number }}
+      YTUNE_REPOSITORY: ${{ github.repository }}
+      YTUNE_BUILD: ${{ github.run_number }}
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +60,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "cargo build failed with exit code $LASTEXITCODE"
           }
-          $src = "target/${{ matrix.target }}/release/pearlite.exe"
+          $src = "target/${{ matrix.target }}/release/ytune.exe"
           if (-not (Test-Path -LiteralPath $src)) {
             throw "Missing release binary: $src"
           }
@@ -91,7 +91,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: pearlite-windows-*.exe
+          pattern: ytune-windows-*.exe
           path: dist
           merge-multiple: true
 
@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           cd dist
           tag="build-${BUILD_NUMBER}"
-          assets=(pearlite-windows-arm64.exe pearlite-windows-x64.exe)
+          assets=(ytune-windows-arm64.exe ytune-windows-x64.exe)
           sha256sum "${assets[@]}" > SHA256SUMS
 
           # A retry of an older run must never move "latest" backwards.
@@ -116,7 +116,7 @@ jobs:
           # Keep failed uploads unpublished. Never delete an existing release or tag.
           gh release create "$tag" "${assets[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "PearLite build $BUILD_NUMBER" --notes "Built from $GITHUB_SHA."
+            --title "YTune build $BUILD_NUMBER" --notes "Built from $GITHUB_SHA."
           id="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)"
           metadata="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${id}")"
           for name in "${assets[@]}" SHA256SUMS; do

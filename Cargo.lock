@@ -401,22 +401,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pearlite"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "fastrand",
- "image",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "ureq",
- "windows",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "pem-rfc7468"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -850,6 +834,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "ytune"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fastrand",
+ "image",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "ureq",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -94,6 +94,7 @@ impl Palette {
 pub enum Face {
     Regular,
     Semibold,
+    Bold,
     Emoji,
     Icon,
 }
@@ -243,6 +244,7 @@ impl Buffer {
                     Face::Icon => ("Segoe MDL2 Assets", 400),
                     Face::Regular => ("Segoe UI", 400),
                     Face::Semibold => ("Segoe UI Semibold", 600),
+                    Face::Bold => ("Segoe UI", 700),
                     Face::Emoji => ("Segoe UI Emoji", 400),
                 };
                 unsafe {
@@ -387,6 +389,9 @@ impl Buffer {
     pub fn label(&self, r: R, s: &str, size: i32, c: u32) {
         self.line(r, s, size, Face::Semibold, c, DT_LEFT)
     }
+    pub fn bold(&self, r: R, s: &str, size: i32, c: u32) {
+        self.line(r, s, size, Face::Bold, c, DT_LEFT)
+    }
     pub fn center(&self, r: R, s: &str, size: i32, c: u32) {
         self.line(r, s, size, Face::Semibold, c, DT_CENTER)
     }
@@ -462,8 +467,47 @@ impl Drop for Buffer {
     }
 }
 
-// A small alpha-masked pear and play mark. Reuse the same HICON in the
-// non-client area, title bar, task switcher and taskbar.
+fn mark_pixels() -> [u32; 64 * 64] {
+    let mut data = [0u32; 64 * 64];
+    for (n, p) in data.iter_mut().enumerate() {
+        let mut a = 0u32;
+        let mut r = 0u32;
+        let mut g = 0u32;
+        let mut b = 0u32;
+        for i in 0..16 {
+            let u = ((n % 64) as f32 + (i % 4) as f32 * 0.25 + 0.125) * 0.5;
+            let v = ((n / 64) as f32 + (i / 4) as f32 * 0.25 + 0.125) * 0.5;
+            let dx = u - 16.0;
+            let dy = v - 16.0;
+            let dist2 = dx * dx + dy * dy;
+            if dist2 <= 15.0 * 15.0 {
+                let dist = dist2.sqrt();
+                let open_gap = dx > 0.0 && dy.abs() < dx * 1.8;
+                let ring = (dist - 10.3).abs() <= 1.15 && !open_gap;
+                let cap_top = (u - 21.0).powi(2) + (v - 7.0).powi(2) <= 1.15 * 1.15;
+                let cap_bot = (u - 21.0).powi(2) + (v - 25.0).powi(2) <= 1.15 * 1.15;
+                let play =
+                    (13.0..=24.0).contains(&u) && (v - 16.0).abs() <= (24.0 - u) * (6.5 / 11.0);
+                a += 255;
+                if ring || cap_top || cap_bot || play {
+                    r += 255;
+                    g += 255;
+                    b += 255;
+                } else {
+                    r += 255;
+                    g += 22;
+                    b += 60;
+                }
+            }
+        }
+        let avg = |sum: u32| (sum + 8) / 16;
+        *p = (avg(a) << 24) | (avg(r) << 16) | (avg(g) << 8) | avg(b);
+    }
+    data
+}
+
+// Orbit app mark: red circle (#FF163C) with a white open orbit ring and play
+// triangle. Reuse the same HICON in the non-client area, title bar and taskbar.
 pub fn mark() -> HICON {
     let mut info = BITMAPINFO::default();
     info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -478,25 +522,7 @@ pub fn mark() -> HICON {
             return null_mut();
         }
         let data = std::slice::from_raw_parts_mut(ptr.cast::<u32>(), 64 * 64);
-        for (n, p) in data.iter_mut().enumerate() {
-            let mut count = 0;
-            for i in 0..16 {
-                let x = (n % 64) as f32 + (i % 4) as f32 * 0.25 - 31.5;
-                let y = (n / 64) as f32 + (i / 4) as f32 * 0.25;
-                let leaf = ((x - 10.) * 0.8 - (y - 7.) * 0.6).powi(2) / 96.
-                    + ((x - 10.) * 0.6 + (y - 7.) * 0.8).powi(2) / 18.
-                    < 1.;
-                let body = ((y - 40.) / 23.).powi(2)
-                    + (x / (19.5 + 6. * ((y - 39.) / 9.).tanh())).powi(2)
-                    < 1.;
-                let play = (-6.0..=11.0).contains(&x) && (y - 43.).abs() < (11. - x) * 0.59;
-                if leaf || (body && !play) {
-                    count += 1
-                }
-            }
-            let channel = |n: u32| n * count / 16;
-            *p = channel(255) << 24 | channel(193) << 16 | channel(232) << 8 | channel(147);
-        }
+        data.copy_from_slice(&mark_pixels());
         let mask = CreateBitmap(64, 64, 1, 1, [0u8; 512].as_ptr().cast());
         let icon = CreateIconIndirect(&ICONINFO {
             fIcon: 1,
@@ -575,14 +601,36 @@ mod tests {
         let mist = Palette::new(&cfg);
         assert_eq!(mist.accent_text, mist.accent);
         assert_eq!(mist.popup, mist.surface);
-        cfg.import(include_bytes!("../../examples/pear-glass.json"))
+        cfg.import(include_bytes!("../../examples/orbit-glass.json"))
             .unwrap();
         let glass = Palette::new(&cfg);
-        assert_eq!(glass.soft, 0xbec7bd);
-        assert_eq!(glass.popup, 0x141c17);
-        assert_eq!(glass.accent_text, 0xa9cff1);
-        cfg.remove("Pear Glass");
-        assert_eq!(Palette::new(&cfg).accent, 0xc1e893);
+        assert_eq!(glass.soft, 0xc2b8ba);
+        assert_eq!(glass.popup, 0x1a1315);
+        assert_eq!(glass.accent_text, 0xff5c77);
+        cfg.remove("Orbit Glass");
+        assert_eq!(Palette::new(&cfg).accent, 0xff163c);
+    }
+
+    #[test]
+    fn orbit_mark_has_expected_silhouette_and_colors() {
+        let pixels = mark_pixels();
+        let at = |x: usize, y: usize| pixels[y * 64 + x];
+        // Transparent corners outside the r=15 circle.
+        assert_eq!(at(0, 0), 0x00000000);
+        assert_eq!(at(63, 63), 0x00000000);
+        // White play triangle at the center (u=16, v=16).
+        assert_eq!(at(32, 32), 0xffffffff);
+        // White orbit ring on the left (u=5.7, v=16 -> px x=11, y=32).
+        assert_eq!(at(11, 32), 0xffffffff);
+        // Red circle fill in the open right gap (u=27, v=16 -> px x=54, y=32).
+        assert_eq!(at(54, 32), 0xffff163c);
+        // Red circle fill between ring and play triangle (u=20, v=11 -> px x=40, y=22).
+        assert_eq!(at(40, 22), 0xffff163c);
+        let icon = mark();
+        assert!(!icon.is_null());
+        unsafe {
+            DestroyIcon(icon);
+        }
     }
 
     #[test]

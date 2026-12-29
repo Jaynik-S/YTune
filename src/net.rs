@@ -17,7 +17,7 @@ pub fn agent(secs: u64, redirects: u32) -> Agent {
         .max_redirects(redirects)
         .timeout_global(Some(Duration::from_secs(secs)))
         .timeout_connect(Some(Duration::from_secs(6)))
-        .user_agent("PearLite/0.1 (Windows)")
+        .user_agent("YTune/0.1 (Windows)")
         .build()
         .new_agent()
 }

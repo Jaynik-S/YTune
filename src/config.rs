@@ -6,10 +6,10 @@ use std::{
 };
 
 pub fn data_dir() -> Result<PathBuf> {
-    // Deliberately separate from the older app and any browser profiles.
+    // Deliberately separate from browser profiles.
     let path =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Local app data unavailable")?)
-            .join("PearLiteNative");
+            .join("YTune");
     fs::create_dir_all(&path)?;
     Ok(path)
 }
@@ -57,11 +57,11 @@ pub fn color(value: &str) -> Option<u32> {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            name: "Graphite".into(),
-            background: "#111214".into(),
-            surface: "#191b1e".into(),
-            text: "#f2f3f5".into(),
-            accent: "#c1e893".into(),
+            name: "Orbit".into(),
+            background: "#101010".into(),
+            surface: "#181818".into(),
+            text: "#ffffff".into(),
+            accent: "#ff163c".into(),
             extras: ThemeExtras::default(),
         }
     }
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn theme_validation_and_persistence() {
-        let dir = std::env::temp_dir().join(format!("pear-conf-{}", fastrand::u64(..)));
+        let dir = std::env::temp_dir().join(format!("ytune-conf-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
         let mut s = Settings::load(&dir).unwrap();
         assert_eq!(s.volume_step, 1);
@@ -266,9 +266,9 @@ mod tests {
             backdrop: Backdrop::Mica,
             ..Settings::default()
         };
-        cfg.import(include_bytes!("../examples/pear-glass.json"))
+        cfg.import(include_bytes!("../examples/orbit-glass.json"))
             .unwrap();
-        cfg.remove("Pear Glass");
+        cfg.remove("Orbit Glass");
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
         assert_eq!(restored.backdrop, Backdrop::Mica);
@@ -277,12 +277,12 @@ mod tests {
     #[test]
     fn glass_theme_import_is_validated_before_replacement() {
         let mut cfg = Settings::default();
-        let glass = include_str!("../examples/pear-glass.json");
+        let glass = include_str!("../examples/orbit-glass.json");
         cfg.import(glass.as_bytes()).unwrap();
         assert_eq!(cfg.backdrop, Backdrop::Solid);
         cfg.backdrop = Backdrop::Acrylic;
         for invalid in [
-            glass.replace("#bec7bd", "#oops"),
+            glass.replace("#c2b8ba", "#oops"),
             glass.replace(": 44", ": 101"),
         ] {
             assert!(cfg.import(invalid.as_bytes()).is_err());
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(restored.backdrop, Backdrop::Acrylic);
         let theme = restored.active().unwrap();
         assert_eq!(theme.extras.surface_opacity, Some(44));
-        assert_eq!(theme.extras.muted.as_deref(), Some("#bec7bd"));
+        assert_eq!(theme.extras.muted.as_deref(), Some("#c2b8ba"));
         assert_eq!(restored.themes.len(), 1);
     }
 

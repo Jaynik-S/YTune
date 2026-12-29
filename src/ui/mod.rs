@@ -261,7 +261,7 @@ impl Host {
                     DrawIconEx(
                         dc,
                         px(18, self.dpi),
-                        px(12, self.dpi),
+                        px(13, self.dpi),
                         self.icon,
                         size,
                         size,
@@ -459,12 +459,12 @@ impl Host {
             }
             Cookies | Import
                 if matches!(
-                    self.app.pear_update,
-                    crate::app::PearUpdate::Downloading | crate::app::PearUpdate::Restarting
+                    self.app.app_update,
+                    crate::app::AppUpdate::Downloading | crate::app::AppUpdate::Restarting
                 ) =>
             {
                 self.app
-                    .notify("Wait for PearLite to restart before importing.");
+                    .notify("Wait for YTune to restart before importing.");
             }
             Cookies | Import if !self.app.importing => {
                 self.app.importing = true;
@@ -728,7 +728,7 @@ impl Host {
             let theme = matches!(evt, Event::Import(_, true, _));
             if let Err(e) = self.app.event(evt) {
                 self.app.notify(e.to_string())
-            } else if matches!(self.app.pear_update, crate::app::PearUpdate::Restarting) {
+            } else if matches!(self.app.app_update, crate::app::AppUpdate::Restarting) {
                 unsafe {
                     PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                 }
