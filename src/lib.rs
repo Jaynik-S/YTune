@@ -12,3 +12,4 @@ mod playback;
 pub mod release;
 pub mod resolver;
 pub mod ui;
+mod update;

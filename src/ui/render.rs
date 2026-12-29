@@ -1,6 +1,6 @@
 use super::draw::*;
 use crate::{
-    app::{App, SongAction},
+    app::{App, PearUpdate, SongAction},
     art::Art,
     auth::Status,
     config::{Backdrop, Homepage, Repeat},
@@ -92,6 +92,7 @@ pub enum Act {
     CheckSession,
     SignOut,
     Update,
+    UpdatePlayer,
     Import,
     SetBackdrop(Backdrop),
     Theme(Option<usize>),
@@ -1173,6 +1174,45 @@ impl Frame<'_> {
         );
         self.toggle(R(end - 33, y + 9, 32, 16), a.cfg.autoplay);
         y += 51;
+        self.fill(R(x, y, w, 1), p.line);
+        y += 21;
+        self.label(R(x, y, w, 28), "Updates", 19, p.text);
+        y += 42;
+        let build = crate::release::installed_build();
+        let version = if build == 0 {
+            format!("PearLite  ·  v{} (local)", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!("PearLite  ·  Build {build}")
+        };
+        let (button, detail) = match &a.pear_update {
+            PearUpdate::Idle if crate::release::repository().is_none() => (
+                "Check for updates",
+                "Install a GitHub release to enable updates.".into(),
+            ),
+            PearUpdate::Idle => (
+                "Check for updates",
+                "Checks GitHub only when you click.".into(),
+            ),
+            PearUpdate::Checking => ("Checking…", "Looking for a newer build on GitHub.".into()),
+            PearUpdate::Available(new) => (
+                "Update & restart",
+                format!("Build {} available. Restarting stops playback.", new.build),
+            ),
+            PearUpdate::Downloading => (
+                "Downloading…",
+                "PearLite will restart after verification.".into(),
+            ),
+            PearUpdate::Restarting => ("Restarting…", "Installing the verified update.".into()),
+        };
+        self.label(R(x, y, w - 170, 23), &version, 14, p.text);
+        self.text(R(x, y + 24, w - 170, 24), &detail, 12, p.soft);
+        self.action(
+            R(end - 154, y + 6, 154, 34),
+            button,
+            Act::UpdatePlayer,
+            matches!(a.pear_update, PearUpdate::Available(_)),
+        );
+        y += 62;
         self.label(R(x, y, w - 160, 23), "yt-dlp", 14, p.text);
         self.text(
             R(x, y + 24, w - 160, 24),
@@ -1184,7 +1224,7 @@ impl Frame<'_> {
             p.soft,
         );
         self.action(
-            R(end - 144, y + 6, 144, 34),
+            R(end - 154, y + 6, 154, 34),
             if a.updating {
                 "Updating…"
             } else if a.resolver_path.is_some() {

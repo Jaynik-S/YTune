@@ -10,6 +10,18 @@ Launch `target\release\pearlite.exe` on a matching Windows system. The build in 
 - Keep [Deno](https://deno.com/) on PATH for [yt-dlp’s YouTube support](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Restart PearLite after changing PATH. No FFmpeg installation is required for playback.
 - Search and browse without signing in. YouTube may require sign-in even for public streams. A playlist that contains only videos can appear empty.
 
+## Update PearLite
+
+Download the first **Windows ARM64** or **x64** executable from your trusted public GitHub repository's Releases page. Keep it in a writable folder. Use **Settings → Updates → Check for updates**, then choose **Update & restart** when you're ready to stop playback. PearLite checks only on request. The yt-dlp button stays independent.
+
+PearLite streams the matching executable to a temporary folder next to the player, checks its size, GitHub SHA-256 digest and Windows architecture, then starts a temporary copy of the current player. That helper waits for exit, replaces the executable and keeps a backup until the new window opens. If startup fails or takes over 30 seconds, it attempts to restore and reopen the previous version. If Windows blocks recovery, close PearLite and recover the original from `previous.bin` in the reported folder. An interrupted download or power loss can leave a `.pearlite-update-*` folder behind.
+
+### Publishing builds
+
+The [release workflow](.github/workflows/release.yml) runs on pushes to `main` that change the application, Cargo files, examples or workflow. You can also dispatch it on `main`. Both Windows targets must pass tests and build before publication. The workflow publishes `build-N` with both executables and `SHA256SUMS` after checking GitHub's asset digests. If a draft upload fails, dispatch a fresh run. Keep the workflow's build counter increasing and reserve the latest stable release for this format.
+
+Actions embeds `PEARLITE_REPOSITORY=owner/repository` and `PEARLITE_BUILD=N` at compile time. Local builds without a repository cannot query GitHub. Set the same variables before building to opt in to a trusted public repository. Omitting the build number treats a local build as build zero. The client never sends credentials. The digest verifies the download against GitHub metadata, so protect access to the repository and publishing workflow. Releases are unsigned.
+
 ## Sign in
 
 1. Sign in to [YouTube Music](https://music.youtube.com/) in a single private tab. In that same tab, open [youtube.com/robots.txt](https://www.youtube.com/robots.txt).
@@ -59,6 +71,7 @@ PearLite uses `%LOCALAPPDATA%\PearLiteNative`. Settings, window placement and im
 | [api](src/api/mod.rs) and [parse](src/api/parse.rs) | InnerTube routes and client version, independent renderer parsing and pagination |
 | [auth](src/auth.rs) | YouTube cookie import, authorization and DPAPI storage |
 | [resolver](src/resolver.rs) | Cancellable yt-dlp jobs, signed URL expiry, download verification |
+| [release](src/release.rs) and [update](src/update.rs) | Manual GitHub checks, verified downloads, native restart and rollback |
 | [playback](src/playback.rs) and [audio](src/audio.rs) | Next-track prefetch, radio, Windows playback and media controls |
 | [art](src/art.rs) and [lyrics](src/lyrics.rs) | Async artwork cache, LRCLIB timing and plain lyrics |
 
@@ -75,7 +88,14 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
-The default tests use synthetic fixtures. The following opt-in checks request public metadata, test the updater in a temporary folder, or exercise native audio and an automatically closing test window. The last script needs FFmpeg for a generated 12-second test signal. Leave the test window on Lyrics.
+The default tests use synthetic fixtures. For offline update checks, use an unconfigured local build and close PearLite first. The window test clicks the Settings button. The script runs the release executable in a temporary profile and exercises replacement, failed launch and file tampering.
+
+```powershell
+cargo test --locked --lib window_update_check -- --ignored
+.\scripts\Test-Update.ps1
+```
+
+The following opt-in checks request public metadata, test the yt-dlp updater in a temporary folder, or exercise native audio and an automatically closing test window. The last script needs FFmpeg for a generated 12-second test signal. Leave the test window on Lyrics.
 
 ```powershell
 cargo test --locked --lib live_browse -- --ignored --nocapture

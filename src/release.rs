@@ -52,9 +52,7 @@ pub fn repository() -> Option<&'static str> {
 }
 
 pub fn check() -> Result<Option<Release>> {
-    let repo = repository().context(
-        "Updates are unavailable in this local build (PEARLITE_REPOSITORY is not configured).",
-    )?;
+    let repo = repository().context("This local build has no configured GitHub repository.")?;
     let asset = target_asset()?;
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let http = net::agent(15, 0);
@@ -63,7 +61,13 @@ pub fn check() -> Result<Option<Release>> {
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
-        .context("Could not check GitHub releases")?
+        .map_err(|error| match error {
+            ureq::Error::StatusCode(404) => anyhow::anyhow!("No public PearLite release found."),
+            ureq::Error::StatusCode(403 | 429) => {
+                anyhow::anyhow!("GitHub refused the check. Try again later.")
+            }
+            _ => anyhow::anyhow!("Could not check GitHub. Check your connection."),
+        })?
         .into_body()
         .with_config()
         .limit(MAX_METADATA_BYTES)
@@ -73,19 +77,6 @@ pub fn check() -> Result<Option<Release>> {
 }
 
 pub fn download(release: &Release, path: &Path) -> Result<()> {
-    ensure!(
-        release.size > 0 && release.size <= MAX_ASSET_BYTES,
-        "Release size is out of bounds"
-    );
-    ensure!(
-        is_sha256_hex(&release.sha256),
-        "Release SHA-256 digest is invalid"
-    );
-    ensure!(
-        release.url.starts_with("https://github.com/"),
-        "Unexpected release download URL"
-    );
-
     save_new_file(path, |file| {
         let http = net::agent(120, 4);
         let response = http
@@ -94,20 +85,7 @@ pub fn download(release: &Release, path: &Path) -> Result<()> {
             .call()
             .context("Could not download release")?;
 
-        let is_identity = response
-            .headers()
-            .get("content-encoding")
-            .and_then(|v| v.to_str().ok())
-            .is_none_or(|v| v.eq_ignore_ascii_case("identity"));
-        if is_identity && let Some(len) = response.body().content_length() {
-            ensure!(len <= MAX_ASSET_BYTES, "Release download exceeds 16 MiB");
-            ensure!(
-                len == release.size,
-                "Release download size mismatch (expected {}, got {len})",
-                release.size
-            );
-        }
-
+        // Limit the decoded stream, even when Content-Length is absent.
         let reader = response
             .into_body()
             .into_with_config()
@@ -277,10 +255,7 @@ fn write_verified<R: Read>(
         if n == 0 {
             break;
         }
-        total = total
-            .checked_add(n as u64)
-            .context("Release size overflow")?;
-        ensure!(total <= MAX_ASSET_BYTES, "Release download exceeds 16 MiB");
+        total += n as u64;
         ensure!(
             total <= expected_size,
             "Release download exceeds expected size ({expected_size} bytes)"

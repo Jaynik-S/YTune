@@ -17,6 +17,9 @@ thread_local! {static HOST:RefCell<Option<Host>>=const{RefCell::new(None)};}
 const CLASS: *const u16 = w!("PearLiteNative.Window.1");
 
 pub fn run() -> Result<()> {
+    if crate::update::run_helper()? {
+        return Ok(());
+    }
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if let Some(theme) = picker::mode() {
@@ -170,6 +173,14 @@ fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result
             },
         );
         UpdateWindow(hwnd);
+        if let Some(message) = crate::update::confirm_startup() {
+            HOST.with(|h| {
+                if let Some(host) = h.borrow_mut().as_mut() {
+                    host.app.notify(message);
+                    host.update(Ok(()));
+                }
+            });
+        }
         let mut msg = MSG::default();
         loop {
             let code = GetMessageW(&mut msg, null_mut(), 0, 0);
@@ -425,6 +436,67 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 mod tests {
     use super::*;
     use std::{thread, time::Duration};
+
+    #[test]
+    #[ignore = "opens a temporary Settings window in an unconfigured local build"]
+    fn window_update_check() {
+        assert!(crate::release::repository().is_none());
+        let dir = std::env::temp_dir().join(format!("pear-settings-{}", fastrand::u64(..)));
+        fs::create_dir(&dir).unwrap();
+        Settings {
+            homepage: crate::config::Homepage::Library,
+            ..Settings::default()
+        }
+        .save(&dir)
+        .unwrap();
+        unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+        }
+        create(dir.clone(), |host| {
+            host.invoke(Act::Go(View::Settings))?;
+            host.paint();
+            host.app.scroll = host.max_scroll;
+            host.redraw();
+            host.paint();
+            let r = host
+                .hits
+                .iter()
+                .find(|h| h.act == Act::UpdatePlayer)
+                .unwrap()
+                .r;
+            assert!(
+                host.hits
+                    .iter()
+                    .any(|h| h.act == Act::Update && h.r.1 > r.1)
+            );
+            let x = px(r.0 + r.2 / 2, host.dpi);
+            let y = px(r.1 + r.3 / 2, host.dpi);
+            host.mouse_event(WM_LBUTTONDOWN, 0, ((y << 16) | x) as isize)?;
+            assert!(matches!(
+                host.app.pear_update,
+                crate::app::PearUpdate::Checking
+            ));
+            let hwnd = host.hwnd as usize;
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(750));
+                unsafe {
+                    PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+                }
+            });
+            Ok(())
+        })
+        .unwrap();
+        let host = HOST.with(|h| h.borrow_mut().take().unwrap());
+        assert!(matches!(host.app.pear_update, crate::app::PearUpdate::Idle));
+        assert!(!host.app.updating);
+        assert!(host.app.notice.as_ref().unwrap().1.contains("local build"));
+        drop(host);
+        unsafe {
+            RoUninitialize();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     #[ignore = "interactive Windows run with PEARLITE_TEST_AUDIO set to a generated 12-second test tone URI"]

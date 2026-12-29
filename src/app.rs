@@ -8,7 +8,7 @@ use crate::{
     lyrics::Lyrics,
     model::*,
     playback::{Deck, PlayerEvent},
-    resolver,
+    release, resolver, update,
 };
 use anyhow::{Context, Result};
 use std::{
@@ -27,6 +27,8 @@ pub enum Event {
     Words(u64, String, Result<Lyrics>),
     Edited(u64, bool, Result<()>),
     Updated(Result<()>),
+    PearChecked(Result<Option<release::Release>>),
+    PearStaged(Result<update::Staged>),
     Import(u64, bool, Result<Option<Vec<u8>>>),
     Session {
         epoch: u64,
@@ -53,6 +55,16 @@ pub struct PlaylistPick {
     previous_scroll: Option<i32>,
 }
 
+#[derive(Default)]
+pub enum PearUpdate {
+    #[default]
+    Idle,
+    Checking,
+    Available(Box<release::Release>),
+    Downloading,
+    Restarting,
+}
+
 pub struct App {
     pub dir: PathBuf,
     pub cfg: Settings,
@@ -70,6 +82,7 @@ pub struct App {
     pub volume_hud: Option<Instant>,
     pub add_song: Option<PlaylistPick>,
     pub updating: bool,
+    pub pear_update: PearUpdate,
     pub importing: bool,
     pub checking: bool,
     last_observation: Option<Instant>,
@@ -105,6 +118,7 @@ impl App {
             volume_hud: None,
             add_song: None,
             updating: false,
+            pear_update: PearUpdate::Idle,
             importing: false,
             checking: false,
             last_observation: None,
@@ -439,7 +453,12 @@ impl App {
         })
     }
     pub fn update(&mut self) {
-        if self.updating {
+        if self.updating
+            || matches!(
+                self.pear_update,
+                PearUpdate::Downloading | PearUpdate::Restarting
+            )
+        {
             return;
         }
         self.updating = true;
@@ -447,6 +466,25 @@ impl App {
         work(self.send.clone(), move || {
             Event::Updated(resolver::update(&dir))
         })
+    }
+    pub fn update_player(&mut self) {
+        match std::mem::take(&mut self.pear_update) {
+            PearUpdate::Idle => {
+                self.pear_update = PearUpdate::Checking;
+                work(self.send.clone(), || Event::PearChecked(release::check()));
+            }
+            available @ PearUpdate::Available(_) if self.updating || self.importing => {
+                self.pear_update = available;
+                self.notify("Finish the current update or import first.");
+            }
+            PearUpdate::Available(release) => {
+                self.pear_update = PearUpdate::Downloading;
+                work(self.send.clone(), move || {
+                    Event::PearStaged(update::stage(*release))
+                });
+            }
+            busy => self.pear_update = busy,
+        }
     }
     pub fn repeat(&mut self) {
         self.cfg.repeat = match self.cfg.repeat {
@@ -528,6 +566,20 @@ impl App {
                     }
                 }
             }
+            Event::PearChecked(result) => {
+                self.pear_update = PearUpdate::Idle;
+                if let Some(release) = result? {
+                    self.pear_update = PearUpdate::Available(Box::new(release));
+                    self.notify("A PearLite update is available in Settings.");
+                } else {
+                    self.notify("PearLite is up to date.");
+                }
+            }
+            Event::PearStaged(result) => {
+                self.pear_update = PearUpdate::Idle;
+                result?.launch()?;
+                self.pear_update = PearUpdate::Restarting;
+            }
             Event::Updated(res) => {
                 self.updating = false;
                 res.context("Update failed. Check your connection or install yt-dlp on PATH.")?;
@@ -552,6 +604,28 @@ mod tests {
             ..Settings::default()
         };
         App::new(dir, cfg, Arc::new(|_| {}))
+    }
+
+    #[test]
+    fn update_checks_and_failed_downloads_do_not_restart_or_touch_the_resolver() {
+        let mut app = library_app();
+        assert!(matches!(app.pear_update, PearUpdate::Idle));
+        app.pear_update = PearUpdate::Checking;
+        app.update_player();
+        assert!(matches!(app.pear_update, PearUpdate::Checking));
+        app.event(Event::PearChecked(Ok(None))).unwrap();
+        assert!(matches!(app.pear_update, PearUpdate::Idle));
+        assert!(app.notice.as_ref().unwrap().1.contains("up to date"));
+        app.pear_update = PearUpdate::Downloading;
+        app.update();
+        app.update_player();
+        assert!(!app.updating);
+        assert!(matches!(app.pear_update, PearUpdate::Downloading));
+        assert!(
+            app.event(Event::PearStaged(Err(anyhow::anyhow!("offline"))))
+                .is_err()
+        );
+        assert!(matches!(app.pear_update, PearUpdate::Idle));
     }
 
     #[test]

@@ -457,6 +457,15 @@ impl Host {
                 self.app.cfg.volume_step = (self.app.cfg.volume_step as i32 + n).clamp(1, 10) as u8;
                 self.app.save()
             }
+            Cookies | Import
+                if matches!(
+                    self.app.pear_update,
+                    crate::app::PearUpdate::Downloading | crate::app::PearUpdate::Restarting
+                ) =>
+            {
+                self.app
+                    .notify("Wait for PearLite to restart before importing.");
+            }
             Cookies | Import if !self.app.importing => {
                 self.app.importing = true;
                 let theme = act == Import;
@@ -473,6 +482,7 @@ impl Host {
             CheckSession => self.app.check_session(),
             SignOut => self.app.sign_in(None)?,
             Update => self.app.update(),
+            UpdatePlayer => self.app.update_player(),
             SetBackdrop(mode) => {
                 if self.app.cfg.backdrop != mode {
                     self.set_backdrop(mode);
@@ -718,6 +728,11 @@ impl Host {
             let theme = matches!(evt, Event::Import(_, true, _));
             if let Err(e) = self.app.event(evt) {
                 self.app.notify(e.to_string())
+            } else if matches!(self.app.pear_update, crate::app::PearUpdate::Restarting) {
+                unsafe {
+                    PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                }
+                break;
             } else if theme {
                 self.palette = Palette::new(&self.app.cfg);
             }
