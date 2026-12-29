@@ -352,6 +352,12 @@ mod tests {
             "prerelease": false,
             "assets": [
                 {
+                    "name": "ytune-windows-x64.zip",
+                    "size": 3,
+                    "state": "uploaded",
+                    "digest": format!("sha256:{}", sha256_hex(b"zip"))
+                },
+                {
                     "name": "ytune-windows-x64.exe",
                     "size": 6,
                     "state": "uploaded",
