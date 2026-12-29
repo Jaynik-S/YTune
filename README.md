@@ -61,10 +61,11 @@ Browser tabs and WebView wrappers turn a music player into a second browser eati
 
 ### Run the prebuilt executable
 
-1. Download **`ytune-windows-arm64.exe`** or **`ytune-windows-x64.exe`** from the [latest GitHub Release](https://github.com/Jaynik-S/YTune/releases/latest) and place it in any writable folder.
-2. Launch `ytune.exe` (standalone — move it anywhere, no installer).
+1. Download **`ytune-windows-arm64.zip`** or **`ytune-windows-x64.zip`** for your PC from the [latest GitHub Release](https://github.com/Jaynik-S/YTune/releases/latest).
+2. Extract the archive into a writable folder and launch **`ytune.exe`**. You can also download and run the matching standalone **`.exe`** directly.
 3. Open **Settings → Updates → Install yt-dlp** if you don't already have `yt-dlp` installed. YTune downloads the official release for your CPU and checks its SHA-256.
 4. Press **`Ctrl+K`**, type an artist or song (for example `Daft Punk`), press **`Enter`**, and click a track. YTune resolves the audio stream, starts playback through Windows `MediaPlayer`, and registers hardware media keys automatically.
+YTune releases are unsigned. Windows SmartScreen may warn when you launch either download. You can verify the downloaded file against `SHA256SUMS` on the release page.
 
 ### Controls & shortcuts
 
@@ -141,7 +142,7 @@ To create your own theme, copy an example JSON file and change `name`. Use six-d
 <summary><strong>In-app updates &amp; GitHub Actions release pipeline</strong></summary>
 
 - **Client flow:** Clicking **Check for updates** queries the public GitHub Releases API once with no credentials. Clicking **Update & restart** downloads the matching `ytune-windows-{arm64,x64}.exe` into a temporary `.ytune-update-*` folder beside `ytune.exe`, verifies exact byte length, GitHub's `sha256:` asset digest, and the PE machine header, then launches a temporary copy of the running executable as an update helper. The helper waits for exit, links/backs up the original executable as `previous.bin`, atomically renames the new binary into place, waits up to 30 seconds for the new window's first paint, and removes staging files—or restores the backup if startup fails.
-- **CI publishing:** The [release workflow](.github/workflows/release.yml) runs on pushes to `main` touching application code, Cargo files, examples, or the workflow itself (and supports manual `workflow_dispatch`). Both Windows `x64` and `arm64` jobs must pass `cargo test --locked` and build before the `publish` job uploads `ytune-windows-arm64.exe`, `ytune-windows-x64.exe`, and `SHA256SUMS` as a draft, verifies GitHub's asset digests, and promotes `build-N` atomically.
+- **CI publishing:** The [release workflow](.github/workflows/release.yml) runs on pushes to `main` touching application code, Windows resources, Cargo files, examples, or the workflow itself. It also supports manual dispatch. Both Windows jobs test and build YTune, check the embedded icon and version, and package the same executable as a standalone download and a ZIP. The publish job uploads all four files and `SHA256SUMS` to a draft, verifies the asset digests on GitHub, then publishes `build-N`.
 - **Compile-time wiring:** Actions sets `YTUNE_REPOSITORY=owner/repo` and `YTUNE_BUILD=N`. Local builds without `YTUNE_REPOSITORY` disable update checks cleanly; set those environment variables before `cargo build --release` to opt a local build in to a trusted public fork. Releases are unsigned.
 
 </details>
@@ -186,7 +187,7 @@ YTune stores all user state in `%LOCALAPPDATA%\YTune` (`settings.json` for prefe
 
 ## Build from Source
 
-Requires **Rust 1.90+** (2024 edition) on Windows with MSVC or a matching LLVM-MinGW toolchain.
+Requires **Rust 1.90+** (2024 edition) on Windows with MSVC and the Windows SDK (`rc.exe`) or a matching LLVM-MinGW toolchain with `windres`.
 
 ```powershell
 git clone https://github.com/Jaynik-S/YTune.git

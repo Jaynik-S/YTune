@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'build.rs'
+      - 'assets/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'examples/**'
@@ -30,11 +32,9 @@ jobs:
           - arch: x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
-            asset: ytune-windows-x64.exe
           - arch: arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
-            asset: ytune-windows-arm64.exe
     env:
       YTUNE_REPOSITORY: ${{ github.repository }}
       YTUNE_BUILD: ${{ github.run_number }}
@@ -68,13 +68,26 @@ jobs:
           if ($size -le 0 -or $size -gt 16777216) {
             throw "Release binary size out of bounds: $size bytes"
           }
+          $info = (Get-Item -LiteralPath $src).VersionInfo
+          if ($info.ProductName -ne 'YTune' -or $info.FileVersion -notlike "*.$env:YTUNE_BUILD") {
+            throw "Unexpected Windows metadata for $src"
+          }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $src).Path)
+          if (!$icon) { throw "Missing icon for $src" }
+          $icon.Dispose()
+
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item -LiteralPath $src -Destination "dist/${{ matrix.asset }}" -Force
+          $base = "dist/ytune-windows-${{ matrix.arch }}"
+          Copy-Item -LiteralPath $src -Destination "$base.exe" -Force
+          Compress-Archive -LiteralPath $src -DestinationPath "$base.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          name: ytune-windows-${{ matrix.arch }}
+          path: |
+            dist/ytune-windows-${{ matrix.arch }}.exe
+            dist/ytune-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -91,7 +104,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: ytune-windows-*.exe
+          pattern: ytune-windows-*
           path: dist
           merge-multiple: true
 
@@ -101,7 +114,7 @@ jobs:
           set -euo pipefail
           cd dist
           tag="build-${BUILD_NUMBER}"
-          assets=(ytune-windows-arm64.exe ytune-windows-x64.exe)
+          assets=(ytune-windows-{arm64,x64}.{exe,zip})
           sha256sum "${assets[@]}" > SHA256SUMS
 
           # A retry of an older run must never move "latest" backwards.
