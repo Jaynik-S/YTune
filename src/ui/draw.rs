@@ -208,6 +208,7 @@ pub struct Buffer {
     band: Option<Band>,
     previous: HGDIOBJ,
     fonts: RefCell<HashMap<(i32, Face), HFONT>>,
+    emoji: RefCell<super::emoji::Cache>,
     pub dpi: i32,
 }
 impl Buffer {
@@ -230,6 +231,7 @@ impl Buffer {
                 },
                 previous,
                 fonts: RefCell::default(),
+                emoji: RefCell::default(),
                 dpi,
             }
         }
@@ -397,14 +399,23 @@ impl Buffer {
         }
         unsafe {
             SelectObject(self.dc, self.font(size, face));
+            let mut bounds = r.physical(self.dpi);
+            let saved = if face == Face::Emoji && RectVisible(self.dc, &bounds) != 0 {
+                self.emoji.borrow_mut().paint(self.dc, chars, bounds, align)
+            } else {
+                0
+            };
             SetTextColor(self.dc, win(c));
             DrawTextW(
                 self.dc,
                 chars.as_mut_ptr(),
                 chars.len() as i32,
-                &mut r.physical(self.dpi),
+                &mut bounds,
                 DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | align,
             );
+            if saved != 0 {
+                RestoreDC(self.dc, saved);
+            }
         }
     }
     fn line(&self, r: R, s: &str, size: i32, face: Face, c: u32, align: u32) {
@@ -434,7 +445,8 @@ impl Buffer {
         let mut measured = bounds;
         let flags = DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL;
         unsafe {
-            SelectObject(self.dc, self.font(size, Face::Semibold.for_text(s)));
+            let face = Face::Semibold.for_text(s);
+            SelectObject(self.dc, self.font(size, face));
             SetTextColor(self.dc, win(c));
             DrawTextW(
                 self.dc,
@@ -443,6 +455,16 @@ impl Buffer {
                 &mut measured,
                 flags | DT_CALCRECT,
             );
+            // Single-line lyrics share the label renderer. Keep GDI wrapping
+            // for longer passages with multiple baselines.
+            if face == Face::Emoji {
+                let mut metrics = TEXTMETRICW::default();
+                if GetTextMetricsW(self.dc, &mut metrics) != 0
+                    && measured.bottom - measured.top <= metrics.tmHeight
+                {
+                    return self.draw(r, &mut chars, size, face, c, DT_LEFT);
+                }
+            }
             let extra = (bounds.bottom - measured.bottom).max(0);
             bounds.top += extra / 2;
             DrawTextW(
@@ -686,6 +708,42 @@ mod tests {
         assert!(!icon.is_null());
         unsafe {
             DestroyIcon(icon);
+        }
+    }
+
+    #[test]
+    fn color_emoji_keeps_label_color_and_clip() {
+        unsafe {
+            let screen = GetDC(null_mut());
+            let b = Buffer::new(screen, 240, 56, 96, false);
+            ReleaseDC(null_mut(), screen);
+            let full = R(0, 0, 240, 56);
+            b.fill(full, 0);
+            b.clip(R(0, 0, 180, 56));
+            b.label(full, "Hi ❤️🔥", 32, 0xffffff);
+            // A color font should supply both red and orange pixels while
+            // normal letters stay white. Older fonts retain GDI fallback.
+            let font = b.font(32, Face::Emoji);
+            SelectObject(b.dc, font);
+            if GetFontData(b.dc, u32::from_le_bytes(*b"COLR"), 0, null_mut(), 0) != GDI_ERROR as u32
+            {
+                let mut white = false;
+                let mut red = false;
+                let mut orange = false;
+                for y in 0..56 {
+                    for x in 0..160 {
+                        let [r, g, blue, _] = GetPixel(b.dc, x, y).to_le_bytes();
+                        white |= x < 35 && r == 255 && g == 255 && blue == 255;
+                        red |= r > 200 && g < 90 && blue < 100;
+                        orange |= r > 220 && g > 110 && g < 205 && blue < 90;
+                    }
+                }
+                assert!(white && red && orange);
+            }
+            b.fill(full, 0x123456);
+            b.unclip();
+            assert_eq!(GetPixel(b.dc, 100, 20), win(0x123456));
+            assert_eq!(GetPixel(b.dc, 200, 20), 0);
         }
     }
 

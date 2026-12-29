@@ -1,4 +1,5 @@
 mod draw;
+mod emoji;
 mod picker;
 mod render;
 mod window;
