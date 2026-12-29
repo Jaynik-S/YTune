@@ -254,22 +254,7 @@ impl Host {
                     self.max_scroll = f.max_scroll;
                     self.hits = f.hits;
                 }
-                b.present(dc, r);
-                // DrawIconEx already produces normal alpha.
-                if r.top < px(TOP, self.dpi) && r.left < px(52, self.dpi) {
-                    let size = px(32, self.dpi);
-                    DrawIconEx(
-                        dc,
-                        px(18, self.dpi),
-                        px(13, self.dpi),
-                        self.icon,
-                        size,
-                        size,
-                        0,
-                        null_mut(),
-                        DI_NORMAL,
-                    );
-                }
+                b.present(dc, r, self.icon);
             }
             EndPaint(self.hwnd, &ps);
             if !self.app.panel_collapsed && self.app.scroll > self.max_scroll {

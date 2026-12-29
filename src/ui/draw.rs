@@ -308,10 +308,36 @@ impl Buffer {
             }
         }
     }
-    pub fn present(&self, target: HDC, r: RECT) {
+    pub fn present(&self, target: HDC, r: RECT, icon: HICON) {
         let width = r.right - r.left;
         unsafe {
+            // Composite before copying to the window. For glass, DrawIconEx
+            // needs normal alpha, so draw into each restored band.
+            let x = px(18, self.dpi);
+            let y = px(13, self.dpi);
+            let size = px(32, self.dpi);
+            let draw_mark = |dc, left, top: i32, bottom| {
+                if !icon.is_null()
+                    && r.left < x + size
+                    && r.right > x
+                    && top.max(r.top) < y + size
+                    && bottom > y
+                {
+                    DrawIconEx(
+                        dc,
+                        x - left,
+                        y - top,
+                        icon,
+                        size,
+                        size,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                }
+            };
             let Some(band) = &self.band else {
+                draw_mark(self.dc, 0, 0, r.bottom);
                 BitBlt(
                     target,
                     r.left,
@@ -331,6 +357,7 @@ impl Buffer {
                 let rows = (r.bottom - y).min(BAND_ROWS);
                 BitBlt(band.dc, 0, 0, width, rows, self.dc, r.left, y, SRCCOPY);
                 band.write(rows, None);
+                draw_mark(band.dc, r.left, y, y + rows);
                 BitBlt(target, r.left, y, width, rows, band.dc, 0, 0, SRCCOPY);
             }
         }
@@ -540,6 +567,35 @@ pub fn mark() -> HICON {
 mod tests {
     use super::*;
     #[test]
+    fn mark_survives_partial_presents_across_band_boundaries() {
+        unsafe {
+            let screen = GetDC(null_mut());
+            let icon = mark();
+            let target = Buffer::new(screen, 96, 96, 96, false);
+            for glass in [false, true] {
+                let src = Buffer::new(screen, 96, 96, 96, glass);
+                let full = R(0, 0, 96, 96);
+                src.background(full, 0x101010, 44);
+                src.present(target.dc, full.physical(96), icon);
+                let sample = || {
+                    (12..46)
+                        .map(|y| GetPixel(target.dc, 26, y))
+                        .collect::<Vec<_>>()
+                };
+                let first = sample();
+                assert!(first.contains(&win(0xff163c)));
+                target.fill(full, 0);
+                src.background(full, 0x101010, 44);
+                src.present(target.dc, R(23, 12, 8, 34).physical(96), icon);
+                assert_eq!(sample(), first);
+                assert_eq!(GetPixel(target.dc, 32, 29), 0);
+            }
+            DestroyIcon(icon);
+            ReleaseDC(null_mut(), screen);
+        }
+    }
+
+    #[test]
     fn backdrop_preserves_foreground_and_only_copies_dirty_rows() {
         unsafe {
             let screen = GetDC(null_mut());
@@ -562,7 +618,7 @@ mod tests {
             };
             src.bitmap(R(20, 42, 4, 4), &art);
             src.bitmap(R(32, 42, 12, 12), &art);
-            src.present(target.dc, R(3, 7, 90, 80).physical(96));
+            src.present(target.dc, R(3, 7, 90, 80).physical(96), null_mut());
             let mut pixels = [0_u32; 96 * 96];
             let mut info = BITMAPINFO::default();
             info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;

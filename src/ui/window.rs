@@ -111,7 +111,15 @@ fn create(dir: PathBuf, prepare: impl FnOnce(&mut Host) -> Result<()>) -> Result
             WS_EX_APPWINDOW,
             CLASS,
             w!("YTune"),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            // An extended DWM frame can still paint WS_CAPTION buttons
+            // through the translucent client area. Keep native resizing and
+            // system commands, but let Frame::chrome own the caption.
+            WS_POPUP
+                | WS_THICKFRAME
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_CLIPCHILDREN,
             place.x,
             place.y,
             place.width,
