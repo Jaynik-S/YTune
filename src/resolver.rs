@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     env, fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -18,6 +18,7 @@ use std::{
     process::{Command, Stdio},
     ptr::null,
     thread,
+    time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -253,35 +254,68 @@ pub fn resolve(
 ) -> Result<Stream> {
     ensure!(api::valid_id(id), "Invalid track identifier");
     let bin = locate(dir).context("Install yt-dlp in Settings to play music.")?;
+    let start = Instant::now();
+    for skip_manifests in [true, false] {
+        ensure!(
+            unsafe { WaitForSingleObject(cancel.0.as_raw_handle(), 0) } == WAIT_TIMEOUT,
+            "Cancelled"
+        );
+        let mut cmd = command(&bin, id, aac);
+        if skip_manifests {
+            cmd.args(["--extractor-args", "youtube:skip=hls,dash"]);
+        }
+        if let Some(stream) = attempt(cmd, session, cancel, start)? {
+            return Ok(stream);
+        }
+    }
+    bail!("No audio stream. Update yt-dlp, check Deno or refresh your cookies.")
+}
+
+// Only retry a missing format. Never double an authentication or network failure.
+fn missing_format(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    text.contains("requested format is not available") || text.contains("no video formats found")
+}
+
+fn command(bin: &Path, id: &str, aac: bool) -> Command {
     let mut cmd = Command::new(bin);
+    cmd.args([
+        "--ignore-config",
+        "--no-plugin-dirs",
+        "--no-cache-dir",
+        "--no-playlist",
+        "--simulate",
+        "--no-warnings",
+        "--socket-timeout",
+        "10",
+        "--retries",
+        "1",
+        "--extractor-retries",
+        "1",
+        "-f",
+        if aac { AAC } else { BEST },
+        "--print",
+        // Every selected format is audio-only, so total bitrate is a
+        // useful fallback when the extractor omits the audio bitrate.
+        "%(url)s\t%(acodec)s\t%(abr,tbr)s",
+    ]);
+    cmd.arg(format!("https://youtube.com/watch?v={id}"));
+    cmd
+}
+
+fn attempt(
+    mut cmd: Command,
+    session: Option<&Session>,
+    cancel: &Cancel,
+    start: Instant,
+) -> Result<Option<Stream>> {
     cmd.creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--no-cache-dir",
-            "--no-playlist",
-            "--simulate",
-            "--no-warnings",
-            "--socket-timeout",
-            "10",
-            "--retries",
-            "1",
-            "--extractor-retries",
-            "1",
-            "-f",
-            if aac { AAC } else { BEST },
-            "--print",
-            // Every selected format is audio-only, so total bitrate is a
-            // useful fallback when the extractor omits the audio bitrate.
-            "%(url)s\t%(acodec)s\t%(abr,tbr)s",
-        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if session.is_some() {
         cmd.args(["--config-locations", "-"]).stdin(Stdio::piped());
     }
-    cmd.arg(format!("https://youtube.com/watch?v={id}"));
     let job = job()?;
     let mut child = cmd.spawn().context("Could not start yt-dlp")?;
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
@@ -300,32 +334,86 @@ pub fn resolve(
     let reason = thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = stderr.take(65536).read_to_end(&mut bytes);
-        diagnostic(&bytes)
+        bytes
     });
     let reader = thread::spawn(move || {
         let mut s = String::new();
-        output.take(65536).read_to_string(&mut s).map(|_| s)
+        BufReader::new(output.take(65536))
+            .read_line(&mut s)
+            .map(|_| s)
     });
-    let handles = [child.as_raw_handle(), cancel.0.as_raw_handle()];
-    let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 45000) };
-    drop(job);
-    let status = child.wait()?;
-    match result {
-        WAIT_TIMEOUT => bail!("yt-dlp timed out. Check your connection and try again."),
-        WAIT_OBJECT_0 => (),
-        _ => bail!("Cancelled"),
-    }
-    let message = reason.join().unwrap_or("yt-dlp stopped unexpectedly");
-    ensure!(status.success(), "{message}");
+    let wait = |handle| -> Result<()> {
+        let handles = [cancel.0.as_raw_handle(), handle];
+        let remaining = 45000u128.saturating_sub(start.elapsed().as_millis()) as u32;
+        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, remaining) } {
+            WAIT_TIMEOUT => bail!("yt-dlp timed out. Check your connection and try again."),
+            WAIT_OBJECT_0 => bail!("Cancelled"),
+            n if n == WAIT_OBJECT_0 + 1 => Ok(()),
+            _ => bail!("Could not wait for yt-dlp"),
+        }
+    };
+    wait(reader.as_raw_handle())?;
     let output = reader
         .join()
         .map_err(|_| anyhow::anyhow!("yt-dlp stopped unexpectedly"))??;
-    Stream::parse(output.trim(), now())
+    if !output.is_empty() {
+        ensure!(output.ends_with('\n'), "Incomplete resolver output");
+        let stream = Stream::parse(output.trim_end(), now())?;
+        // A single ID and a single selected format produce one complete line.
+        // Keep the job alive during PyInstaller cleanup, but bound its lifetime.
+        thread::spawn(move || {
+            unsafe { WaitForSingleObject(child.as_raw_handle(), 5000) };
+            drop(job);
+            let _ = child.wait();
+        });
+        return Ok(Some(stream));
+    }
+    wait(child.as_raw_handle())?;
+    drop(job);
+    let _ = child.wait()?;
+    let stderr = reason.join().unwrap_or_default();
+    if missing_format(&stderr) {
+        return Ok(None);
+    }
+    bail!("{}", diagnostic(&stderr))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture(script: &str) -> Command {
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        cmd
+    }
+    #[test]
+    fn returns_validated_line_before_exit_and_honors_cancellation() {
+        let cancel = Cancel::new().unwrap();
+        let t = Instant::now();
+        let cmd = fixture("Write-Output 'https://abc.googlevideo.com/v'; Start-Sleep -Seconds 5");
+        let stream = attempt(cmd, None, &cancel, t).unwrap().unwrap();
+        assert_eq!(stream.url, "https://abc.googlevideo.com/v");
+        assert!(t.elapsed().as_secs() < 5);
+        cancel.signal();
+        let cmd = fixture("Start-Sleep -Seconds 5");
+        let err = attempt(cmd, None, &cancel, Instant::now()).err().unwrap();
+        assert_eq!(err.to_string(), "Cancelled");
+    }
+    #[test]
+    fn only_format_failures_request_manifest_retry() {
+        let cancel = Cancel::new().unwrap();
+        let cmd =
+            fixture("[Console]::Error.WriteLine('Requested format is not available'); exit 1");
+        assert!(
+            attempt(cmd, None, &cancel, Instant::now())
+                .unwrap()
+                .is_none()
+        );
+        assert!(!missing_format(b"Sign in to confirm"));
+        assert!(!missing_format(b"Video unavailable"));
+        let cmd = fixture("Write-Output 'https://example.com/v'");
+        assert!(attempt(cmd, None, &cancel, Instant::now()).is_err());
+    }
     #[test]
     fn quality_stays_with_the_cached_stream_and_omits_untrusted_fields() {
         let url = "https://abc.googlevideo.com/videoplayback?x=1";
