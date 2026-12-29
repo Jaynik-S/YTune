@@ -26,6 +26,8 @@ use windows_sys::Win32::{
 
 const BEST: &str = "ba[protocol=https][abr>=200]/ba[protocol=https][ext=m4a]/ba[protocol=https]";
 const AAC: &str = "ba[protocol=https][ext=m4a]";
+const CACHE_LIMIT: usize = 32;
+const MAX_AGE: u64 = 30 * 60;
 
 pub fn locate(dir: &Path) -> Option<PathBuf> {
     let exe = env::current_exe()
@@ -152,7 +154,7 @@ impl Stream {
             .find_map(|p| p.strip_prefix("expire=")?.parse::<u64>().ok())
             .map(|t| t.saturating_sub(90))
             .unwrap_or(time + 180)
-            .min(time + 600);
+            .min(time + MAX_AGE);
         ensure!(expires > time, "Stream expired. Try again.");
         Ok(Self {
             url: url.into(),
@@ -175,7 +177,7 @@ impl Cache {
     pub fn insert(&mut self, id: String, stream: Stream) {
         self.forget(&id);
         self.0.push_front((id, stream));
-        self.0.truncate(8);
+        self.0.truncate(CACHE_LIMIT);
     }
 }
 
@@ -340,7 +342,7 @@ mod tests {
         assert!(Stream::parse(&format!("{url}\topus\t130\n{url}"), now()).is_err());
     }
     #[test]
-    fn short_cache_and_expiry_margin() {
+    fn bounded_cache_and_expiry_margin() {
         let now = now();
         let url = format!(
             "https://abc.googlevideo.com/videoplayback?x=1&expire={}",
@@ -351,11 +353,20 @@ mod tests {
         assert!(Stream::parse(&url, now + 150).is_err());
         assert!(Stream::parse("https://example.com/v", now).is_err());
         let mut cache = Cache::default();
-        for i in 0..10 {
+        let long = format!("https://abc.googlevideo.com/v?expire={}", now + 7200);
+        assert_eq!(Stream::parse(&long, now).unwrap().expires, now + 1800);
+        assert_eq!(
+            Stream::parse("https://abc.googlevideo.com/v", now)
+                .unwrap()
+                .expires,
+            now + 180
+        );
+        for i in 0..=CACHE_LIMIT {
             cache.insert(i.to_string(), s.clone())
         }
         assert!(cache.get("0").is_none());
-        assert!(cache.get("9").is_some());
+        assert!(cache.get("1").is_some());
+        assert!(cache.get(&CACHE_LIMIT.to_string()).is_some());
     }
     #[test]
     fn stdin_escapes_quotes() {

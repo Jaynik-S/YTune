@@ -153,6 +153,14 @@ impl Queue {
     pub fn left(&self) -> usize {
         self.order.len().saturating_sub(self.cursor + 1)
     }
+    pub fn upcoming(&self, step: usize, repeat: Repeat) -> Option<&Item> {
+        let index = self.cursor + step;
+        if repeat == Repeat::All && !self.order.is_empty() {
+            self.at(index % self.order.len())
+        } else {
+            self.at(index)
+        }
+    }
     pub fn next(&self, repeat: Repeat, ended: bool) -> Option<usize> {
         if self.order.is_empty() {
             return None;

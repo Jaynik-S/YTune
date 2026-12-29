@@ -35,6 +35,7 @@ pub struct Deck {
     pub waiting: bool,
     flight: Option<Flight>,
     cache: Cache,
+    failed_prefetch: Vec<String>,
     generation: u64,
     retry: bool,
     opened: bool,
@@ -42,6 +43,23 @@ pub struct Deck {
     pending_seek: Option<u64>,
 }
 impl Deck {
+    // Follow playback order (including shuffle). Repeat-one still allows manual skips.
+    fn prefetch_target(&mut self, repeat: Repeat) -> Option<String> {
+        let queue = &self.queue;
+        let current = queue.current()?;
+        let upcoming = [1, 2].map(|step| queue.upcoming(step, repeat).map(|song| song.id.as_str()));
+        self.failed_prefetch
+            .retain(|id| upcoming.contains(&Some(id.as_str())));
+        upcoming
+            .into_iter()
+            .flatten()
+            .find(|&id| {
+                id != current.id
+                    && !self.failed_prefetch.iter().any(|failed| failed == id)
+                    && self.cache.get(id).is_none()
+            })
+            .map(str::to_owned)
+    }
     #[cfg(test)]
     pub(crate) fn prime(&mut self, id: &str, url: String) {
         self.cache.insert(id.into(), Stream::fixture(url));
@@ -91,6 +109,7 @@ impl App {
         let id = song.id.clone();
         self.deck.queue.cursor = index;
         self.deck.clear_player();
+        self.deck.failed_prefetch.clear();
         self.deck.retry = false;
         self.deck.playing = true;
         self.deck.loading = true;
@@ -99,6 +118,11 @@ impl App {
         }
         self.want_lyrics();
         let result = if let Some(stream) = self.deck.cache.get(&id) {
+            // A rapid skip to a prepared track can leave its successor in flight.
+            let next = self.deck.prefetch_target(self.cfg.repeat);
+            if self.deck.flight.as_ref().map(|f| &f.id) != next.as_ref() {
+                self.deck.flight = None;
+            }
             self.open_stream(stream)
         } else {
             self.resolve(&id, false)
@@ -162,17 +186,20 @@ impl App {
         self.resolve(&id, true)
     }
     pub fn prefetch(&mut self) {
-        if !self.deck.opened || !self.deck.playing {
+        if !self.deck.opened {
+            return;
+        }
+        if !self.deck.playing {
+            self.deck.flight = None;
             return;
         }
         if self.deck.queue.left() == 0 && self.cfg.autoplay && self.cfg.repeat == Repeat::Off {
             self.request_radio(false)
         }
-        if let Some(i) = self.deck.queue.next(self.cfg.repeat, false)
-            && let Some(id) = self.deck.queue.at(i).map(|t| t.id.clone())
-            && self.deck.cache.get(&id).is_none()
-        {
+        if let Some(id) = self.deck.prefetch_target(self.cfg.repeat) {
             let _ = self.resolve(&id, false);
+        } else {
+            self.deck.flight = None;
         }
     }
     pub fn request_radio(&mut self, explicit: bool) {
@@ -293,7 +320,10 @@ impl App {
                         self.deck.stop();
                         return Err(e);
                     }
-                    Err(_) => (),
+                    Err(_) => self.deck.failed_prefetch.push(job.id.clone()),
+                }
+                if !wanted {
+                    self.prefetch();
                 }
             }
             PlayerEvent::Radio(key, result) if self.deck.radio == Some(key) => {
@@ -352,5 +382,53 @@ impl App {
             _ => (),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deck(ids: &[&str]) -> Deck {
+        let mut deck = Deck::default();
+        let songs = ids
+            .iter()
+            .map(|id| Item {
+                id: id.to_string(),
+                ..Item::default()
+            })
+            .collect();
+        deck.queue.start(songs, 0, false);
+        deck
+    }
+
+    #[test]
+    fn two_successive_skips_reuse_prepared_urls() {
+        let mut d = deck(&["a", "b", "c", "d"]);
+        for id in ["b", "c"] {
+            assert_eq!(d.prefetch_target(Repeat::Off).as_deref(), Some(id));
+            d.prime(id, id.into());
+        }
+        assert!(d.prefetch_target(Repeat::Off).is_none());
+        for index in [1, 2] {
+            d.queue.cursor = index;
+            assert!(d.cache.get(&d.queue.current().unwrap().id).is_some());
+            assert_eq!(d.prefetch_target(Repeat::Off).as_deref(), Some("d"));
+        }
+    }
+
+    #[test]
+    fn prefetch_skips_duplicates_and_failures_and_respects_queue_changes() {
+        let mut d = deck(&["a", "b", "c", "d"]);
+        d.failed_prefetch.push("b".into());
+        assert_eq!(d.prefetch_target(Repeat::Off).as_deref(), Some("c"));
+        d.failed_prefetch.push("c".into());
+        assert!(d.prefetch_target(Repeat::Off).is_none());
+        d.queue.remove(1);
+        assert_eq!(d.prefetch_target(Repeat::Off).as_deref(), Some("d"));
+        d.queue.cursor = 2;
+        assert!(d.prefetch_target(Repeat::One).is_none());
+        assert_eq!(d.prefetch_target(Repeat::All).as_deref(), Some("a"));
+        assert!(deck(&["a", "a"]).prefetch_target(Repeat::All).is_none());
     }
 }
