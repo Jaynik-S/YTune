@@ -1,7 +1,13 @@
 /.tools/
 /target/
+/dist/
+/.hyperframes-demo/
+.ytune-update-*/
 *.pdb
 *.dpapi
+*.log
 cookies*.txt
 .env
+Thumbs.db
+.DS_Store
 

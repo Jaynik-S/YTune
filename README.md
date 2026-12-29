@@ -28,10 +28,10 @@
   <a href="#build-from-source">Build</a>
 </p>
 
-https://github.com/user-attachments/assets/1af4c8b6-26d2-4995-bc29-7d8af9304d53
+https://github.com/user-attachments/assets/0530ad77-40bb-405a-9e21-f2a04d21cd00
 
 <p align="center">
-  <sub>146 ms native launch · instant <code>Ctrl+K</code> search · Now Playing &amp; synced LRCLIB lyrics · Windows 11 Mica/Acrylic backdrops · 0.0% idle CPU &amp; ~11.9 MiB private RAM.</sub>
+  <sub>~1.7 MiB standalone <code>.exe</code> · ~22 ms warm launch · instant <code>Ctrl+K</code> search · Now Playing &amp; synced LRCLIB lyrics · ~2.3 MiB idle private RAM &amp; 0.0% idle CPU · Solid/Mica/Acrylic backdrops.</sub>
 </p>
 
 ---
