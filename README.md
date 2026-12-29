@@ -63,7 +63,7 @@ Browser tabs and WebView wrappers turn a music player into a second browser eati
 
 1. Download **`ytune-windows-arm64.zip`** or **`ytune-windows-x64.zip`** for your PC from the [latest GitHub Release](https://github.com/Jaynik-S/YTune/releases/latest).
 2. Extract the archive into a writable folder and launch **`ytune.exe`**. You can also download and run the matching standalone **`.exe`** directly.
-3. Open **Settings → Updates → Install yt-dlp** if you don't already have `yt-dlp` installed. YTune downloads the official release for your CPU and checks its SHA-256.
+3. Choose **Settings → Updates → Install yt-dlp** (or **Update yt-dlp** for an existing installation). YTune checks the official release's SHA-256 and uses Windows `tar.exe` to unpack it once into `%LOCALAPPDATA%\YTune\yt-dlp-bin`. This avoids extracting the standalone executable on each play. Existing standalone and PATH installations remain usable. Without Windows tar, the installer downloads the standalone executable.
 4. Press **`Ctrl+K`**, type an artist or song (for example `Daft Punk`), press **`Enter`**, and click a track. YTune resolves the audio stream, starts playback through Windows `MediaPlayer`, and registers hardware media keys automatically.
 YTune releases are unsigned. Windows SmartScreen may warn when you launch either download. You can verify the downloaded file against `SHA256SUMS` on the release page.
 
@@ -85,7 +85,7 @@ YTune releases are unsigned. Windows SmartScreen may warn when you launch either
 ### Fast native search, browsing & playback
 
 - **Browse without signing in** — Jump straight into Home, Explore, Charts, Moods, Albums, Artists, and Search with zero login wall. Sign in optionally for Library and editable playlists.
-- **Gap-conscious streaming** — Resolves high-bitrate direct audio via short-lived `yt-dlp` jobs, falls back to AAC on native playback errors, prefetches the next track's URL, and shows the active codec and estimated bitrate in **Now Playing**.
+- **Gap-conscious streaming** — Resolves high-bitrate direct audio via short-lived `yt-dlp` jobs, falls back to AAC on native playback errors, prepares the next two URLs one at a time, and shows the active codec and estimated bitrate in **Now Playing**.
 - **Timed lyrics & hardware controls** — Integrates with Windows System Media Transport Controls (SMTC) and fetches synced lyrics from [LRCLIB](https://lrclib.net/) (with YouTube Music fallback). Click any timed line to seek.
 
 <p align="center">
@@ -155,7 +155,7 @@ When you press `Ctrl+K`, search for a track, and click Play:
 
 1. **UI & state** (`src/ui/window.rs`, `src/app.rs`) — The Win32 message loop dispatches input to `App` and offloads all network and I/O work to background worker threads, waking the UI thread via a custom `WM_APP` message only when results arrive.
 2. **Browse & search** (`src/api/`) — Uses `ureq` with Windows native TLS (`native-tls`) to call YouTube Music's InnerTube endpoints and parse shelf/track/album renderers directly.
-3. **Stream resolution** (`src/resolver.rs`) — Spawns a cancellable, short-lived `yt-dlp` process (passing DPAPI-decrypted cookies over `stdin` when signed in) to obtain a direct audio URL valid for ~10 minutes, while prefetching the next queued track.
+3. **Stream resolution** (`src/resolver.rs`) — A cancellable `yt-dlp` job receives signed-in cookies over `stdin` and returns the validated HTTPS audio URL as soon as the output line is ready. It skips HLS/DASH manifests and retries normal extraction on missing formats. Up to 32 URLs stay in memory for at most 30 minutes, expiring 90 seconds before their signed deadline or after three minutes if the deadline is unknown.
 4. **Native audio & lyrics** (`src/audio.rs`, `src/playback.rs`, `src/lyrics.rs`) — Hands the stream URL directly to Windows `MediaPlayer` (WinRT), publishes track metadata and artwork to SMTC, and caches lyrics for the last 40 songs from LRCLIB with YouTube Music fallback.
 
 ```mermaid

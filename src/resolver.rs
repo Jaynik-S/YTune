@@ -11,6 +11,7 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     os::windows::{
+        ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -22,15 +23,32 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::{JobObjects::*, Threading::*},
+    System::{JobObjects::*, SystemInformation::GetSystemDirectoryW, Threading::*},
 };
 
 const BEST: &str = "ba[protocol=https][abr>=200]/ba[protocol=https][ext=m4a]/ba[protocol=https]";
 const AAC: &str = "ba[protocol=https][ext=m4a]";
 const CACHE_LIMIT: usize = 32;
 const MAX_AGE: u64 = 30 * 60;
+const BUNDLE: &str = "yt-dlp-bin";
+const EXECUTABLES: [&str; 3] = ["yt-dlp.exe", "yt-dlp_arm64.exe", "yt-dlp_x86.exe"];
+
+fn bundled(dir: &Path) -> Option<PathBuf> {
+    if !dir.join("_internal").is_dir() {
+        return None;
+    }
+    EXECUTABLES
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
 
 pub fn locate(dir: &Path) -> Option<PathBuf> {
+    if dir.is_absolute()
+        && let Some(bin) = bundled(&dir.join(BUNDLE))
+    {
+        return Some(bin);
+    }
     let exe = env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_owned));
@@ -39,18 +57,86 @@ pub fn locate(dir: &Path) -> Option<PathBuf> {
         .chain(exe)
         .chain(env::split_paths(&path))
         .filter(|d| d.is_absolute())
-        .flat_map(|d| [d.join("yt-dlp.exe"), d.join("yt-dlp_arm64.exe")])
+        .flat_map(|d| EXECUTABLES.map(|name| d.join(name)))
         .find(|p| p.is_file())
 }
 
-pub fn update(dir: &Path) -> Result<()> {
-    let asset = if cfg!(target_arch = "aarch64") {
-        "yt-dlp_arm64.exe"
-    } else if cfg!(target_arch = "x86") {
-        "yt-dlp_x86.exe"
-    } else {
-        "yt-dlp.exe"
+// Use the OS archive tool by absolute path, never a program from the working directory.
+fn system_tar() -> Option<PathBuf> {
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let tar = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])).join("tar.exe");
+    tar.is_file().then_some(tar)
+}
+
+fn install_bundle(dir: &Path, archive: &Path, tar: &Path) -> Result<()> {
+    let active = dir.join(BUNDLE);
+    let stage = dir.join(format!("yt-dlp-stage-{:016x}", fastrand::u64(..)));
+    let old = stage.with_extension("old");
+    fs::create_dir(&stage)?;
+    let install = || -> Result<()> {
+        let status = Command::new(tar)
+            .creation_flags(CREATE_NO_WINDOW)
+            .arg("-xf")
+            .arg(archive)
+            .arg("-C")
+            .arg(&stage)
+            .env_remove("TAR_OPTIONS")
+            .status()?;
+        ensure!(status.success(), "Could not unpack yt-dlp");
+        let bin = bundled(&stage).context("Invalid yt-dlp bundle")?;
+        let check = Command::new(bin)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["--ignore-config", "--no-plugin-dirs", "--version"])
+            .output()?;
+        ensure!(
+            check.status.success() && !check.stdout.is_empty(),
+            "Could not start new yt-dlp"
+        );
+        fs::write(stage.join(".ytune-managed"), b"")?;
+        let replacing = active.exists();
+        if replacing {
+            ensure!(
+                active.join(".ytune-managed").is_file(),
+                "Unmanaged yt-dlp directory"
+            );
+            fs::rename(&active, &old).context("Close active yt-dlp jobs and retry")?;
+        }
+        if let Err(e) = fs::rename(&stage, &active) {
+            if replacing {
+                fs::rename(&old, &active).context("Could not restore yt-dlp bundle")?;
+            }
+            return Err(e.into());
+        }
+        if replacing {
+            let _ = fs::remove_dir_all(&old);
+        }
+        Ok(())
     };
+    let result = install();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}
+
+pub fn update(dir: &Path) -> Result<()> {
+    let tar = system_tar();
+    ensure!(
+        tar.is_some() || bundled(&dir.join(BUNDLE)).is_none(),
+        "Windows tar is required to update this yt-dlp bundle"
+    );
+    let (archive, standalone) = if cfg!(target_arch = "aarch64") {
+        ("yt-dlp_win_arm64.zip", "yt-dlp_arm64.exe")
+    } else if cfg!(target_arch = "x86") {
+        ("yt-dlp_win_x86.zip", "yt-dlp_x86.exe")
+    } else {
+        ("yt-dlp_win.zip", "yt-dlp.exe")
+    };
+    let asset = if tar.is_some() { archive } else { standalone };
     let http = net::agent(100, 6);
     let base = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
     let sums = http
@@ -68,7 +154,7 @@ pub fn update(dir: &Path) -> Result<()> {
             (parts.next()?.trim_start_matches('*') == asset).then_some(hash)
         })
         .context("Missing release checksum")?;
-    let temp = dir.join("yt-dlp.part");
+    let temp = dir.join(format!("yt-dlp-{:016x}.part", fastrand::u64(..)));
     let download = || -> Result<()> {
         let mut stream = http
             .get(format!("{base}/{asset}"))
@@ -78,7 +164,7 @@ pub fn update(dir: &Path) -> Result<()> {
             .take(80 * 1024 * 1024);
         let mut hash = Sha256::new();
         let mut buf = [0u8; 32768];
-        let mut f = fs::File::create(&temp)?;
+        let mut f = fs::File::create_new(&temp)?;
         loop {
             let n = stream.read(&mut buf)?;
             if n == 0 {
@@ -92,13 +178,15 @@ pub fn update(dir: &Path) -> Result<()> {
             format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected),
             "Download checksum mismatch"
         );
-        fs::rename(&temp, dir.join("yt-dlp.exe"))?;
+        if let Some(tar) = &tar {
+            install_bundle(dir, &temp, tar)?;
+        } else {
+            fs::rename(&temp, dir.join("yt-dlp.exe"))?;
+        }
         Ok(())
     };
     let result = download();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
+    let _ = fs::remove_file(temp);
     result
 }
 
@@ -471,13 +559,46 @@ mod tests {
         assert!(!msg.contains("secret"));
     }
     #[test]
+    fn incomplete_bundle_does_not_displace_standalone() {
+        let dir = env::temp_dir().join(format!("ytune-locate-{}", fastrand::u64(..)));
+        let bundle = dir.join(BUNDLE);
+        fs::create_dir_all(&bundle).unwrap();
+        let standalone = dir.join("yt-dlp.exe");
+        let extracted = bundle.join("yt-dlp_arm64.exe");
+        fs::write(&standalone, b"").unwrap();
+        fs::write(&extracted, b"").unwrap();
+        assert_eq!(locate(&dir), Some(standalone));
+        fs::create_dir(bundle.join("_internal")).unwrap();
+        assert_eq!(locate(&dir), Some(extracted));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     #[ignore = "downloads the official yt-dlp release to an isolated temporary directory"]
     fn update_install() {
         let dir = env::temp_dir().join(format!("ytune-update-{}", fastrand::u64(..)));
         fs::create_dir(&dir).unwrap();
+        if system_tar().is_some() {
+            let old = dir.join(BUNDLE);
+            fs::create_dir(&old).unwrap();
+            fs::write(old.join(".ytune-managed"), b"").unwrap();
+            fs::write(old.join("previous"), b"").unwrap();
+        }
         update(&dir).unwrap();
-        assert_eq!(locate(&dir), Some(dir.join("yt-dlp.exe")));
-        assert!(fs::metadata(dir.join("yt-dlp.exe")).unwrap().len() > 1_000_000);
+        assert!(!dir.join(BUNDLE).join("previous").exists());
+        let bin = locate(&dir).unwrap();
+        if system_tar().is_some() {
+            assert!(bin.starts_with(dir.join(BUNDLE)));
+        } else {
+            assert_eq!(bin, dir.join("yt-dlp.exe"));
+        }
+        assert!(fs::metadata(&bin).unwrap().len() > 1_000_000);
+        assert!(
+            Command::new(bin)
+                .args(["--ignore-config", "--version"])
+                .status()
+                .unwrap()
+                .success()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }
