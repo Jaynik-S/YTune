@@ -9,5 +9,6 @@ pub mod lyrics;
 pub mod model;
 pub mod net;
 mod playback;
+pub mod release;
 pub mod resolver;
 pub mod ui;

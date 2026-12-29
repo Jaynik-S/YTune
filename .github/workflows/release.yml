@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'examples/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pearlite-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: pearlite-windows-x64.exe
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: pearlite-windows-arm64.exe
+    env:
+      PEARLITE_REPOSITORY: ${{ github.repository }}
+      PEARLITE_BUILD: ${{ github.run_number }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Run tests
+        shell: pwsh
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked --target ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed with exit code $LASTEXITCODE"
+          }
+          $src = "target/${{ matrix.target }}/release/pearlite.exe"
+          if (-not (Test-Path -LiteralPath $src)) {
+            throw "Missing release binary: $src"
+          }
+          $size = (Get-Item -LiteralPath $src).Length
+          if ($size -le 0 -or $size -gt 16777216) {
+            throw "Release binary size out of bounds: $size bytes"
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $src -Destination "dist/${{ matrix.asset }}" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pearlite-windows-*.exe
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub release atomically
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          tag="build-${BUILD_NUMBER}"
+          assets=(pearlite-windows-arm64.exe pearlite-windows-x64.exe)
+          sha256sum "${assets[@]}" > SHA256SUMS
+
+          # A retry of an older run must never move "latest" backwards.
+          releases="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].tag_name')"
+          for existing in $releases; do
+            if [[ "$existing" =~ ^build-([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} >= BUILD_NUMBER )); then
+              echo "Build already exists or was superseded. Dispatch a new run on main."
+              exit 1
+            fi
+          done
+
+          # Keep failed uploads unpublished. Never delete an existing release or tag.
+          gh release create "$tag" "${assets[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            --title "PearLite build $BUILD_NUMBER" --notes "Built from $GITHUB_SHA."
+          id="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)"
+          metadata="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${id}")"
+          for name in "${assets[@]}" SHA256SUMS; do
+            hash="$(sha256sum "$name" | cut -d' ' -f1)"
+            jq -e --arg name "$name" --arg digest "sha256:$hash" \
+              'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' \
+              <<< "$metadata"
+          done
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
