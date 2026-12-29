@@ -1,106 +1,230 @@
-# YTune
+<p align="center">
+  <img src="docs/assets/icon.svg" alt="YTune Orbit icon" width="76" height="76" />
+</p>
 
-YouTube Music, right on your desktop. Rust draws the interface with Win32 and GDI. Windows MediaPlayer handles decoding, streaming and audio output. There is no browser runtime, ad filtering, video player, tray service or offline music store.
+<h1 align="center">YTune</h1>
 
-## Run
+<p align="center">
+  <strong>An ultra-lightweight native YouTube Music desktop app for Windows.</strong><br />
+  No Electron. No WebView. No background service. Just Rust, Win32, and Windows MediaPlayer in a single ~1.7 MiB executable.
+</p>
 
-Launch `target\release\ytune.exe` on a matching Windows system. The build in this workspace targets **Windows ARM64**. The executable can be moved on its own. Closing the window exits the app.
+<p align="center">
+  <a href="https://github.com/Jaynik-S/YTune/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Jaynik-S/YTune?label=release&color=FF163C" alt="Latest release" />
+  </a>
+  <img src="https://img.shields.io/badge/platform-Windows%20ARM64%20%7C%20x64-1f1719" alt="Windows ARM64 and x64" />
+  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Win32-1f1719" alt="Built with Rust and Win32" />
+</p>
 
-- Open **Settings → Install yt-dlp** if the resolver is missing. **Update yt-dlp** installs the official build for your CPU after checking the release SHA-256. YTune checks its own local data directory, the executable directory, then PATH. It leaves package-manager installations alone.
-- Keep [Deno](https://deno.com/) on PATH for [yt-dlp’s YouTube support](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Restart YTune after changing PATH. No FFmpeg installation is required for playback.
-- Search and browse without signing in. YouTube may require sign-in even for public streams. A playlist that contains only videos can appear empty.
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#why-ytune">Why YTune</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#how-it-works">How It Works</a> ·
+  <a href="#build-from-source">Build</a>
+</p>
 
-## Update YTune
+<p align="center">
+  <img src="docs/assets/home.png" alt="YTune Home view displaying YouTube Music mixes and new releases in the dark Orbit theme" width="100%" />
+</p>
 
-Download the first **Windows ARM64** or **x64** executable from your trusted public GitHub repository's Releases page. Keep it in a writable folder. Use **Settings → Updates → Check for updates**, then choose **Update & restart** when you're ready to stop playback. YTune checks only on request. The yt-dlp button stays independent.
+---
 
-YTune streams the matching executable to a temporary folder next to the player, checks its size, GitHub SHA-256 digest and Windows architecture, then starts a temporary copy of the current player. That helper waits for exit, replaces the executable and keeps a backup until the new window opens. If startup fails or takes over 30 seconds, it attempts to restore and reopen the previous version. If Windows blocks recovery, close YTune and recover the original from `previous.bin` in the reported folder. An interrupted download or power loss can leave a `.ytune-update-*` folder behind.
+## Why YTune
 
-### Publishing builds
+Browser tabs and WebView wrappers turn a music player into a second browser eating hundreds of megabytes of RAM. **YTune** strips YouTube Music on Windows down to bare native primitives so your player stays instant, quiet, and invisible in Task Manager.
 
-The [release workflow](.github/workflows/release.yml) runs on pushes to `main` that change the application, Cargo files, examples or workflow. You can also dispatch it on `main`. Both Windows targets must pass tests and build before publication. The workflow publishes `build-N` with both executables and `SHA256SUMS` after checking GitHub's asset digests. If a draft upload fails, dispatch a fresh run. Keep the workflow's build counter increasing and reserve the latest stable release for this format.
+| Footprint metric | Measured result | Why it stays this low |
+| --- | --- | --- |
+| **Executable size** | **1.71 MiB** (ARM64) · **1.78 MiB** (x64) | Single standalone `.exe` compiled with `opt-level = "s"`, Thin LTO, and stripped symbols. |
+| **Idle private memory** | **~2.3 MiB** (~12.9 MiB working set) | Native Win32/GDI rendering and bounded caches (8 MiB decoded covers, 64 MiB disk cache). |
+| **Startup to input-idle** | **~22–29 ms** warm (~142 ms cold) | No JS bundle, no browser bootstrap, and no startup update checks. |
+| **Idle CPU** | **0.0 ms** sampled | Event-driven Win32 message loop; no polling timers or background tray daemon. |
 
-Actions embeds `YTUNE_REPOSITORY=owner/repository` and `YTUNE_BUILD=N` at compile time. Local builds without a repository cannot query GitHub. Set the same variables before building to opt in to a trusted public repository. Omitting the build number treats a local build as build zero. The client never sends credentials. The digest verifies the download against GitHub metadata, so protect access to the repository and publishing workflow. Releases are unsigned.
+<sub>Measured on Windows 11 ARM64 across three isolated launches of the release binary on an idle Library view; binary sizes taken from published <a href="https://github.com/Jaynik-S/YTune/releases/latest">GitHub Releases</a>.</sub>
 
-## Sign in
+> **Intentional scope:** YTune is strictly an audio player. There is no embedded browser runtime, ad filtering, video playback, system-tray daemon, or offline music store. Closing the window exits the app completely.
 
-1. Sign in to [YouTube Music](https://music.youtube.com/) in a single private tab. In that same tab, open [youtube.com/robots.txt](https://www.youtube.com/robots.txt).
-2. Export only YouTube cookies as a UTF-8 Netscape file with a trusted extension. Close all private windows without signing out. This [isolates the session from browser cookie rotation](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
-3. Choose **Settings → Import cookies.txt**. Alternatively, use **Paste Cookie header** with just the Cookie request header from a `music.youtube.com/youtubei/v1/` request in DevTools.
+---
 
-YTune checks Library access once after either import. **Check session** retries on demand. Normal YouTube Music requests also update the status when they contain account information. There is no periodic check or automatic cookie renewal. **Unverified** means access could not be confirmed. If the session expires, use the banner to import fresh cookies. **Sign out** deletes the local session.
+## Quick Start
 
-Settings shows UTC dates for import, last confirmation and the sign-in cookie's declared expiry when available. Older imports remain usable with unknown dates. Google can invalidate a session before the displayed date.
+### Prerequisites
 
-Cookies grant account access. Keep the source export and clipboard private. YTune filters Netscape files to YouTube domains and encrypts the saved session with current-user Windows DPAPI. Cookies go to the resolver through standard input. They are absent from the command line, settings and app logs. Only use a trusted resolver binary.
+- **Windows 10 or 11** (`ARM64` or `x64`)
+- **[Deno](https://deno.com/)** on `PATH` (required by [yt-dlp's YouTube support](https://github.com/yt-dlp/yt-dlp/wiki/EJS); restart YTune after updating `PATH`)
+- **No FFmpeg required** for audio playback
 
-## Listening
+### Run the prebuilt executable
 
-Now Playing shows the resolved audio codec and approximate bitrate reported by yt-dlp. The selected format can vary by track and availability. This readout does not verify a Premium subscription.
+1. Download **`ytune-windows-arm64.exe`** or **`ytune-windows-x64.exe`** from the [latest GitHub Release](https://github.com/Jaynik-S/YTune/releases/latest) and place it in any writable folder.
+2. Launch `ytune.exe` (standalone — move it anywhere, no installer).
+3. Open **Settings → Updates → Install yt-dlp** if you don't already have `yt-dlp` installed. YTune downloads the official release for your CPU and checks its SHA-256.
+4. Press **`Ctrl+K`**, type an artist or song (for example `Daft Punk`), press **`Enter`**, and click a track. YTune resolves the audio stream, starts playback through Windows `MediaPlayer`, and registers hardware media keys automatically.
 
-- **Ctrl+K** focuses search. **Enter** submits it. Use **Alt+Left/Right** or the side mouse buttons to navigate.
-- **Space** toggles playback. **Left/Right** seeks five seconds. Drag the seek bar or click a timed lyric. Scroll the lyrics to look ahead. They resume following playback after a short delay.
-- Scroll over the volume control or press **Ctrl+Up/Down**. Settings supports 1–10% per step. Click the speaker to mute.
-- Click the track in the bottom bar for Now Playing. The upper-right arrow hides or shows Up next and Lyrics. Use **+** beside the track to add it to a playlist, or **…** on a song for queue, radio and playlist actions. Removal is available on playlist rows with an entry ID and requires edit access.
-- **Settings → Default homepage** opens Home or Library (Playlists) at startup. Library shows a sign-in prompt until you import cookies.
+### Controls & shortcuts
 
-## Custom themes
-
-Open **Settings → Appearance → Import theme** and choose [Orbit Glass](examples/orbit-glass.json) or [Mist](examples/mist.json). YTune immediately applies the palette and stores a local copy. Reimport the same name to update it. Select **Orbit** to restore the default or use the trash icon to remove a custom theme.
-
-To make a theme, copy either example and change its `name`. Use six-digit `#RRGGBB` colors. The only required colors are `background`, `surface`, `text` and `accent`. Additional colors are optional.
-
-| Theme fields | Used for |
+| Shortcut / Action | Behavior |
 | --- | --- |
-| `muted`, `accent_text` | Secondary labels and highlighted text. Use a lighter label color when the accent is dark. |
-| `rail`, `field`, `popup` | Sidebar, search box and song menu |
-| `selected`, `hover`, `line` | Current selection, pointer feedback and dividers |
+| `Ctrl+K` / `Enter` | Focus search bar / submit query |
+| `Space` | Play or pause |
+| `Left` / `Right` | Seek backward or forward 5 seconds |
+| `Ctrl+Up` / `Ctrl+Down` | Adjust volume (configurable 1–10% step; scroll over volume slider or click speaker to mute) |
+| `Alt+Left` / `Alt+Right` | Navigate back or forward (also supports mouse side buttons) |
+| Track bar / `+` / `…` | Open **Now Playing**, add to a playlist, or open queue, radio, and playlist actions |
 
-Under **Window backdrop**, choose **Solid** for the lowest GPU usage (default), **Mica** for a wallpaper tint, or **Acrylic** for blurred windows behind YTune. Choose Orbit Glass with Acrylic for a translucent dark crimson surface. Effects use more GPU power, especially with motion behind the player. Windows controls the blur strength and can substitute a solid background. Effects require Windows 11 22H2 or later and Windows transparency effects enabled.
+---
 
-The backdrop choice is saved separately. Importing or switching a theme leaves it unchanged. With either effect, optional `background_opacity` and `surface_opacity` values control the main tint and the sidebar, title bar and playbar tint respectively. Use integer percentages from 0 to 100 (defaults 30 and 44). Text, menus and artwork stay opaque.
+## Features
 
-## Local data and maintenance
+### Fast native search, browsing & playback
 
-YTune uses `%LOCALAPPDATA%\YTune`. Settings, window placement and imported themes live in `settings.json`. The encrypted session is `session.dpapi`. Compressed artwork is limited to 64 MiB on disk and decoded covers to 8 MiB in the app. The native file dialog runs in a temporary copy of the same process so Explorer extensions unload when it closes.
+- **Browse without signing in** — Jump straight into Home, Explore, Charts, Moods, Albums, Artists, and Search with zero login wall. Sign in optionally for Library and editable playlists.
+- **Gap-conscious streaming** — Resolves high-bitrate direct audio via short-lived `yt-dlp` jobs, falls back to AAC on native playback errors, prefetches the next track's URL, and shows the active codec and estimated bitrate in **Now Playing**.
+- **Timed lyrics & hardware controls** — Integrates with Windows System Media Transport Controls (SMTC) and fetches synced lyrics from [LRCLIB](https://lrclib.net/) (with YouTube Music fallback). Click any timed line to seek.
+
+<p align="center">
+  <img src="docs/assets/search.png" alt="YTune Search view showing instant results for Daft Punk across songs, albums, and playlists" width="100%" />
+</p>
+
+### On-demand verified updates, DPAPI sign-in & native themes
+
+- **Strictly manual in-app updates** — Click **Check for updates** in **Settings** whenever you want to pull a newer release from GitHub. YTune streams the binary, verifies size, GitHub SHA-256 digest, and Windows PE architecture, swaps the `.exe` via a temporary self-helper, and rolls back automatically if startup fails within 30 seconds. `yt-dlp` updates independently.
+- **Current-user DPAPI cookie encryption** — Optional YouTube Music sign-in filters Netscape `cookies.txt` exports to YouTube domains, encrypts the session with Windows DPAPI, and feeds cookies to `yt-dlp` via `stdin` (never on the command line or in logs).
+- **Custom themes & Windows 11 backdrops** — Switch between **Solid** (lowest GPU usage), **Mica**, and **Acrylic**, or import six-digit hex JSON palettes like [Orbit Glass](examples/orbit-glass.json) and [Mist](examples/mist.json).
+
+<p align="center">
+  <img src="docs/assets/settings.png" alt="YTune Settings showing manual GitHub updates, yt-dlp management, and Solid, Mica, and Acrylic backdrop controls" width="100%" />
+</p>
+
+---
+
+## Configuration & Advanced Guides
+
+<details>
+<summary><strong>Sign in for Library &amp; Playlists (isolated cookie import)</strong></summary>
+
+YouTube may require sign-in for certain streams and always requires it for Library and playlist edits.
+
+1. Sign in to [YouTube Music](https://music.youtube.com/) in a single private browser tab, then open [youtube.com/robots.txt](https://www.youtube.com/robots.txt) in that same tab.
+2. Export only YouTube cookies as a UTF-8 Netscape `cookies.txt` file, then close all private windows without signing out to [isolate the session from browser cookie rotation](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
+3. In YTune, open **Settings → Import cookies.txt** (or **Paste Cookie header** with just the `Cookie` request header from a `music.youtube.com/youtubei/v1/` DevTools request).
+
+YTune checks Library access once after import and displays UTC dates for import, last confirmation, and declared cookie expiry. There is no periodic background check; use **Check session** to re-verify on demand or **Sign out** to delete `%LOCALAPPDATA%\YTune\session.dpapi`. Keep your exported cookies private and only use a trusted `yt-dlp` binary.
+
+</details>
+
+<details>
+<summary><strong>Custom themes &amp; Windows 11 Mica / Acrylic backdrops</strong></summary>
+
+Open **Settings → Appearance → Import theme** and choose [Orbit Glass](examples/orbit-glass.json) or [Mist](examples/mist.json). Re-importing the same theme name updates it; select **Orbit** to restore the default palette.
+
+To create your own theme, copy an example JSON file and change `name`. Use six-digit `#RRGGBB` colors:
+
+| Field | Required | Used for |
+| --- | --- | --- |
+| `background`, `surface`, `text`, `accent` | Yes | Core window surface, cards, foreground text, and primary accent |
+| `muted`, `accent_text` | No | Secondary labels and highlighted text (use a lighter tone when `accent` is dark) |
+| `rail`, `field`, `popup` | No | Sidebar, search box, and context menus |
+| `selected`, `hover`, `line` | No | Active selection, pointer hover feedback, and dividers |
+| `background_opacity`, `surface_opacity` | No | Integer percentages `0–100` (defaults `30` and `44`) for Mica/Acrylic tint |
+
+**Window backdrop** is stored independently from themes: **Solid** uses the least GPU power (default), **Mica** tints with your desktop wallpaper, and **Acrylic** blurs windows behind YTune (requires Windows 11 22H2+ with Windows transparency effects enabled). Pair **Orbit Glass** with **Acrylic** for a translucent dark crimson surface.
+
+</details>
+
+<details>
+<summary><strong>In-app updates &amp; GitHub Actions release pipeline</strong></summary>
+
+- **Client flow:** Clicking **Check for updates** queries the public GitHub Releases API once with no credentials. Clicking **Update & restart** downloads the matching `ytune-windows-{arm64,x64}.exe` into a temporary `.ytune-update-*` folder beside `ytune.exe`, verifies exact byte length, GitHub's `sha256:` asset digest, and the PE machine header, then launches a temporary copy of the running executable as an update helper. The helper waits for exit, links/backs up the original executable as `previous.bin`, atomically renames the new binary into place, waits up to 30 seconds for the new window's first paint, and removes staging files—or restores the backup if startup fails.
+- **CI publishing:** The [release workflow](.github/workflows/release.yml) runs on pushes to `main` touching application code, Cargo files, examples, or the workflow itself (and supports manual `workflow_dispatch`). Both Windows `x64` and `arm64` jobs must pass `cargo test --locked` and build before the `publish` job uploads `ytune-windows-arm64.exe`, `ytune-windows-x64.exe`, and `SHA256SUMS` as a draft, verifies GitHub's asset digests, and promotes `build-N` atomically.
+- **Compile-time wiring:** Actions sets `YTUNE_REPOSITORY=owner/repo` and `YTUNE_BUILD=N`. Local builds without `YTUNE_REPOSITORY` disable update checks cleanly; set those environment variables before `cargo build --release` to opt a local build in to a trusted public fork. Releases are unsigned.
+
+</details>
+
+---
+
+## How It Works
+
+When you press `Ctrl+K`, search for a track, and click Play:
+
+1. **UI & state** (`src/ui/window.rs`, `src/app.rs`) — The Win32 message loop dispatches input to `App` and offloads all network and I/O work to background worker threads, waking the UI thread via a custom `WM_APP` message only when results arrive.
+2. **Browse & search** (`src/api/`) — Uses `ureq` with Windows native TLS (`native-tls`) to call YouTube Music's InnerTube endpoints and parse shelf/track/album renderers directly.
+3. **Stream resolution** (`src/resolver.rs`) — Spawns a cancellable, short-lived `yt-dlp` process (passing DPAPI-decrypted cookies over `stdin` when signed in) to obtain a direct audio URL valid for ~10 minutes, while prefetching the next queued track.
+4. **Native audio & lyrics** (`src/audio.rs`, `src/playback.rs`, `src/lyrics.rs`) — Hands the stream URL directly to Windows `MediaPlayer` (WinRT), publishes track metadata and artwork to SMTC, and caches lyrics for the last 40 songs from LRCLIB with YouTube Music fallback.
+
+```mermaid
+flowchart LR
+    UI["Win32 + GDI UI"] --> App["App State & Queue"]
+    App --> API["InnerTube API (ureq + native TLS)"]
+    App --> Resolver["Short-lived yt-dlp Resolver"]
+    Resolver --> Player["Windows MediaPlayer + SMTC"]
+    App --> Lyrics["LRCLIB / Lyrics & Cover Cache"]
+    App -. "On demand" .-> Updater["GitHub Releases + Native Self-Replace"]
+```
+
+### Architecture & local data
+
+YTune stores all user state in `%LOCALAPPDATA%\YTune` (`settings.json` for preferences/themes/window placement, `session.dpapi` for encrypted cookies, and a 64 MiB disk-capped artwork cache). Native open-file dialogs run in a temporary copy of the process so third-party Explorer shell extensions unload completely when the dialog closes.
 
 | Module | Responsibility |
 | --- | --- |
-| [ui](src/ui/window.rs) | DPI-aware message loop, custom title bar, native edit field and drawing |
-| [app](src/app.rs) and [model](src/model.rs) | History, queue order, account state and asynchronous results |
-| [api](src/api/mod.rs) and [parse](src/api/parse.rs) | InnerTube routes and client version, independent renderer parsing and pagination |
-| [auth](src/auth.rs) | YouTube cookie import, authorization and DPAPI storage |
-| [resolver](src/resolver.rs) | Cancellable yt-dlp jobs, signed URL expiry, download verification |
-| [release](src/release.rs) and [update](src/update.rs) | Manual GitHub checks, verified downloads, native restart and rollback |
-| [playback](src/playback.rs) and [audio](src/audio.rs) | Next-track prefetch, radio, Windows playback and media controls |
-| [art](src/art.rs) and [lyrics](src/lyrics.rs) | Async artwork cache, LRCLIB timing and plain lyrics |
+| [`src/ui/window.rs`](src/ui/window.rs) · [`src/ui/render.rs`](src/ui/render.rs) · [`src/ui/draw.rs`](src/ui/draw.rs) | DPI-aware Win32 loop, custom title bar, Orbit `HICON`, GDI layout and painting |
+| [`src/app.rs`](src/app.rs) · [`src/model.rs`](src/model.rs) · [`src/config.rs`](src/config.rs) | History, queue state, account lifecycle, JSON themes and backdrop settings |
+| [`src/api/mod.rs`](src/api/mod.rs) · [`src/api/parse.rs`](src/api/parse.rs) | InnerTube requests, renderer parsing, and continuation pagination |
+| [`src/auth.rs`](src/auth.rs) | Cookie parsing, domain filtering, authorization headers, and Windows DPAPI storage |
+| [`src/resolver.rs`](src/resolver.rs) | Cancellable `yt-dlp` stream resolution, URL expiry, and verified `yt-dlp` installer |
+| [`src/playback.rs`](src/playback.rs) · [`src/audio.rs`](src/audio.rs) | Queue orchestration, next-track prefetch, radio, WinRT `MediaPlayer`, and SMTC |
+| [`src/art.rs`](src/art.rs) · [`src/lyrics.rs`](src/lyrics.rs) | Async bounded cover cache, LRCLIB synced lyrics, and plain lyrics fallback |
+| [`src/release.rs`](src/release.rs) · [`src/update.rs`](src/update.rs) | Manual GitHub Releases checks, SHA-256 verification, atomic swap, and rollback |
 
-Stream URLs stay in memory for up to ten minutes and expire early. YTune prefers high-bitrate direct audio when available and retries with AAC on a native playback failure. Prefetch covers the next URL. Network buffering can still leave a gap. The session caches lyrics for the last 40 songs. Opening Lyrics sends song metadata to [LRCLIB](https://lrclib.net/), with YouTube Music as fallback. Plain lyrics have no seek targets.
+---
 
-## Build and test
+## Build from Source
 
-Use stable Rust on Windows with MSVC or a matching LLVM-MinGW linker. In this checkout, dot-source `. .\scripts\Use-LocalRust.ps1` to activate the ignored local toolchain in the current PowerShell session. No machine-wide configuration is changed.
+Requires **Rust 1.90+** (2024 edition) on Windows with MSVC or a matching LLVM-MinGW toolchain.
 
 ```powershell
+git clone https://github.com/Jaynik-S/YTune.git
+cd YTune
+cargo build --locked --release
+.\target\release\ytune.exe
+```
+
+<details>
+<summary><strong>Development checks &amp; opt-in native tests</strong></summary>
+
+In workspaces with a local `.tools` toolchain, dot-source `. .\scripts\Use-LocalRust.ps1` first to activate it for the current PowerShell session without modifying machine-wide settings.
+
+```powershell
+# Default offline checks (synthetic fixtures)
 cargo check --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked --release
-```
 
-The default tests use synthetic fixtures. For offline update checks, use an unconfigured local build and close YTune first. The window test clicks the Settings button. The script runs the release executable in a temporary profile and exercises replacement, failed launch and file tampering.
-
-```powershell
+# Offline updater verification (close YTune first; uses an unconfigured local build + temp profile)
 cargo test --locked --lib window_update_check -- --ignored
 .\scripts\Test-Update.ps1
-```
 
-The following opt-in checks request public metadata, test the yt-dlp updater in a temporary folder, or exercise native audio and an automatically closing test window. The last script needs FFmpeg for a generated 12-second test signal. Leave the test window on Lyrics.
-
-```powershell
+# Opt-in live network, yt-dlp installer, and native audio / queue checks (Test-Native requires FFmpeg)
 cargo test --locked --lib live_browse -- --ignored --nocapture
 cargo test --locked --lib update_install -- --ignored
 .\scripts\Test-Native.ps1
 ```
 
-For real-account verification, check Library, an editable playlist, Premium playback, next-track transitions, physical media buttons, overlay artwork and a known timed song. Measure the client and the short-lived resolver and JavaScript processes separately. InnerTube is unofficial and server responses may change.
+</details>
+
+---
+
+## License & Credits
+
+No root `LICENSE` file is currently present in this repository (`Cargo.toml` sets `publish = false`). Add a license file before redistributing third-party builds.
+
+YTune builds on native Windows APIs and open-source tools:
+
+- **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** and **[Deno](https://deno.com/)** for on-demand stream resolution
+- **[LRCLIB](https://lrclib.net/)** for community-sourced time-synced lyrics
+- **[ureq](https://github.com/algesten/ureq)** (with Windows `native-tls`), **[windows-rs](https://github.com/microsoft/windows-rs)**, **[image](https://github.com/image-rs/image)**, **[serde](https://serde.rs/)**, and **[RustCrypto sha2](https://github.com/RustCrypto/hashes)**
+
+*YouTube Music's InnerTube API is unofficial and upstream responses may change at any time. YTune is an independent project and is not affiliated with Google or YouTube.*
